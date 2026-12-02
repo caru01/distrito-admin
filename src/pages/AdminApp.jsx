@@ -5,8 +5,9 @@ import {
   Sliders, Palette, ShoppingBag, Download, QrCode, ExternalLink, Sparkles,
   Phone, ShieldCheck, ShieldAlert, Store, Clock, DollarSign, Wallet, Banknote,
   RotateCcw, Megaphone, Check, Copy, Flame, Bell, Trash2, Plus, Send, ChevronRight, Image as ImageIcon,
-  Ticket, Tag, Edit2
+  Ticket, Tag, Edit2, Film
 } from 'lucide-react';
+import AdminStoriesPanel from '../components/AdminStoriesPanel.jsx';
 
 export default function AdminApp() {
   const [activeTab, setActiveTab] = useState('general');
@@ -703,6 +704,7 @@ export default function AdminApp() {
               { id: 'banners', label: 'Anuncios & Banners', icon: <Megaphone size={16} /> },
               { id: 'cupones', label: 'Cupones & Promos', icon: <Ticket size={16} /> },
               { id: 'push', label: 'Notificaciones Push', icon: <Bell size={16} /> },
+              { id: 'historias', label: 'Historias (24h)', icon: <Film size={16} /> },
             ].map(tab => (
               <button
                 key={tab.id}
@@ -2246,6 +2248,9 @@ export default function AdminApp() {
               )}
             </div>
           )}
+
+          {/* TAB 8: HISTORIAS DE LA COMUNIDAD & MODERACIÓN */}
+          {activeTab === 'historias' && <AdminStoriesPanel />}
         </div>
 
         {/* Columna Derecha: Simulador de Celular en Vivo (Live Phone Mockup 1:1 con la APP Móvil) */}
