@@ -638,12 +638,21 @@ export default function TomarPedido() {
         }
       };
 
-      const res = await fetch(url, {
+      let res = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify(bodyData)
       });
-      const data = await res.json();
+      let data = await res.json();
+
+      if (!editId && res.status === 401 && data?.code === 'INVALID_TOKEN') {
+        res = await fetch(url, {
+          method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bodyData)
+        });
+        data = await res.json();
+      }
 
       if (res.ok || data.status === 'ok') {
         const orderIdToPrint = data.order?.id || data.order_id || data.id || editId || nextOrderId || 1;

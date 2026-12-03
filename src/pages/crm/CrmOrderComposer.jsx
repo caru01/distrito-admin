@@ -276,12 +276,20 @@ export default function CrmOrderComposer({
           status: sendToKitchen ? 'En preparación' : 'Nuevo',
           customer: payload.customer,
         };
-        const chkRes = await fetch(`${API_URL}/checkout`, {
+        let chkRes = await fetch(`${API_URL}/checkout`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
           body: JSON.stringify(checkoutBody),
         });
-        const chkData = await chkRes.json();
+        let chkData = await chkRes.json();
+        if (chkRes.status === 401 && chkData?.code === 'INVALID_TOKEN') {
+          chkRes = await fetch(`${API_URL}/checkout`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(checkoutBody),
+          });
+          chkData = await chkRes.json();
+        }
         if (!chkRes.ok && chkData.status !== 'ok') {
           throw new Error(chkData.error || 'No fue posible registrar el pedido.');
         }
