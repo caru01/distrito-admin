@@ -480,6 +480,9 @@ export default function AdminGastos() {
                   <select className="ds-select" value={formData.category} onChange={e => setFormData({...formData, category: e.target.value})}>
                     <option>Arriendo</option>
                     <option>Nómina</option>
+                    <option>Aceite de Fritura</option>
+                    <option>Gas Propano / Pipeta</option>
+                    <option>Insumos Cocina (Salsas, Verduras, Ripio)</option>
                     <option>Servicios Públicos (Energía/Gas/Agua)</option>
                     <option>Internet / Telefonía</option>
                     <option>Publicidad / Marketing</option>

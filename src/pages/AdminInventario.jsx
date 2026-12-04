@@ -400,6 +400,55 @@ export default function AdminInventario() {
     }
   }, [fetchAuth, loadFinancialSummary, showToast]);
 
+  const handleQuickRegisterBudgetExpense = useCallback(async (row) => {
+    const suggested = Math.max(0, Math.round(Number(row.period_remaining) || Number(row.amount) || 0));
+    if (suggested <= 0) return;
+    const rawVal = window.prompt(
+      `Registrar compra/pago de "${row.name}" en el módulo Gastos.\n\nValor pagado ($ COP):`,
+      String(suggested)
+    );
+    if (rawVal === null) return;
+    const cleanVal = Math.round(Number(String(rawVal).replace(/[^0-9.]/g, '')) || 0);
+    if (cleanVal <= 0) {
+      showToast('Ingresa un valor mayor a $0', 'error');
+      return;
+    }
+
+    const category = row.expense_category
+      || (row.group === 'VARIABLE_COCINA' ? 'Insumos Cocina (Salsas, Verduras, Ripio)' : 'Otros Gastos Operativos');
+    const firstKw = String(row.expense_keywords || '').split(',')[0].trim();
+    const description = firstKw && !row.name.toLowerCase().includes(firstKw.toLowerCase())
+      ? `${row.name} (${firstKw})`
+      : row.name;
+
+    try {
+      const res = await fetchAuth(`${API_URL}/admin/expenses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category,
+          description,
+          amount: cleanVal,
+          subtotal: cleanVal,
+          iva: 0,
+          iva_percentage: 0,
+          expense_date: financialDate || undefined,
+          payment_method: 'Efectivo',
+          items: []
+        })
+      });
+      if (!res.ok) {
+        showToast('No fue posible registrar el gasto (verifica permisos de Gastos)', 'error');
+        return;
+      }
+      await loadFinancialSummary();
+      showToast(`✓ Gasto registrado en Gastos y descontado automáticamente (${row.period_label})`);
+    } catch (err) {
+      console.error('Error registrando gasto rápido:', err);
+      showToast('Error de red al registrar el gasto', 'error');
+    }
+  }, [fetchAuth, financialDate, loadFinancialSummary, showToast]);
+
   // Recargar datos y plan siempre que se abra la pestaña de Plan de Producción
   useEffect(() => {
     if (activeTab === 'plan_produccion') {
@@ -4931,6 +4980,7 @@ export default function AdminInventario() {
             }}
             onReloadFinancial={() => loadFinancialSummary()}
             onSaveBudget={handleSaveFinancialBudget}
+            onQuickRegisterExpense={handleQuickRegisterBudgetExpense}
             savingBudget={savingBudget}
             planAnalysis={planAnalysis}
             onApplySuggestedTargets={handleApplySuggestedTargets}

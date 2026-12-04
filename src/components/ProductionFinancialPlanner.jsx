@@ -172,6 +172,7 @@ export default function ProductionFinancialPlanner({
   onDateChange,
   onReloadFinancial,
   onSaveBudget,
+  onQuickRegisterExpense,
   savingBudget,
   planAnalysis,
   onApplySuggestedTargets
@@ -1001,11 +1002,53 @@ export default function ProductionFinancialPlanner({
                               <div style={{ fontSize: '10px', color: '#d97706', fontWeight: '600' }}>
                                 Falta {row.period_label.toLowerCase()}: {formatCurrency(row.period_remaining)}
                               </div>
+                              {onQuickRegisterExpense && row.active !== false && row.period_remaining > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => onQuickRegisterExpense(row)}
+                                  style={{
+                                    marginTop: '3px',
+                                    background: 'none',
+                                    border: '1px solid rgba(16, 185, 129, 0.45)',
+                                    borderRadius: '5px',
+                                    color: '#059669',
+                                    fontSize: '10px',
+                                    fontWeight: '700',
+                                    padding: '1px 6px',
+                                    cursor: 'pointer'
+                                  }}
+                                  title="Registrar el saldo en el módulo Gastos y marcar periodo cubierto"
+                                >
+                                  + Completar pago
+                                </button>
+                              )}
                             </div>
                           ) : (
-                            <span style={{ color: 'var(--ds-text-muted)', fontSize: '11px' }}>
-                              $ 0 ({row.period_label})
-                            </span>
+                            <div>
+                              <div style={{ color: 'var(--ds-text-muted)', fontSize: '11px' }}>
+                                $ 0 ({row.period_label})
+                              </div>
+                              {onQuickRegisterExpense && row.active !== false && row.period_remaining > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => onQuickRegisterExpense(row)}
+                                  style={{
+                                    marginTop: '3px',
+                                    background: 'none',
+                                    border: '1px solid rgba(16, 185, 129, 0.45)',
+                                    borderRadius: '5px',
+                                    color: '#059669',
+                                    fontSize: '10px',
+                                    fontWeight: '700',
+                                    padding: '1px 6px',
+                                    cursor: 'pointer'
+                                  }}
+                                  title="Registrar factura/pago en el módulo Gastos y marcar en $0 automáticamente"
+                                >
+                                  + Marcar pagado
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td style={{ padding: '6px 8px', textAlign: 'center' }}>
