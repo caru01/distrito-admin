@@ -5066,10 +5066,50 @@ export default function AdminInventario() {
             
             {/* COLUMNA IZQUIERDA: CONFIGURADOR DE METAS */}
             <div className="ds-card" style={{ padding: '16px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
-                <h4 style={{ margin: 0, fontSize: '15px', fontWeight: '800', color: 'var(--ds-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <ChefHat size={16} color="var(--ds-primary)" /> 1. Metas por Producto ({planAnalysis.isDailyPlan ? 'Diaria' : 'Semanal'})
-                </h4>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <h4 style={{ margin: 0, fontSize: '15px', fontWeight: '800', color: 'var(--ds-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <ChefHat size={16} color="var(--ds-primary)" /> 1. Metas por Producto
+                  </h4>
+                  {financialData?.budget && (
+                    <div style={{ display: 'inline-flex', background: 'var(--ds-surface-secondary, rgba(255,255,255,0.05))', padding: '2px', borderRadius: '7px', border: '1px solid var(--ds-border-color)' }}>
+                      <button
+                        type="button"
+                        disabled={savingBudget}
+                        onClick={() => !planAnalysis.isDailyPlan && handleSaveFinancialBudget({ ...financialData.budget, horizon: 'DIARIO' })}
+                        className="ds-btn ds-btn-sm"
+                        style={{
+                          background: planAnalysis.isDailyPlan ? '#7c3aed' : 'transparent',
+                          color: planAnalysis.isDailyPlan ? '#fff' : 'var(--ds-text-secondary)',
+                          border: 'none',
+                          fontSize: '11px',
+                          fontWeight: '700',
+                          padding: '2px 8px'
+                        }}
+                        title="Planear ventas e insumos para 1 día abierto (compara contra 1 día de gastos prorrateados)"
+                      >
+                        Diario
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingBudget}
+                        onClick={() => planAnalysis.isDailyPlan && handleSaveFinancialBudget({ ...financialData.budget, horizon: 'SEMANAL' })}
+                        className="ds-btn ds-btn-sm"
+                        style={{
+                          background: !planAnalysis.isDailyPlan ? '#7c3aed' : 'transparent',
+                          color: !planAnalysis.isDailyPlan ? '#fff' : 'var(--ds-text-secondary)',
+                          border: 'none',
+                          fontSize: '11px',
+                          fontWeight: '700',
+                          padding: '2px 8px'
+                        }}
+                        title="Planear ventas e insumos para toda la semana operativa"
+                      >
+                        Semanal
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                   <button
                     type="button"

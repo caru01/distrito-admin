@@ -60,6 +60,111 @@ function computeLocalRates(item, operatingDaysPerWeek = 5, weeksPerMonth = 4) {
   };
 }
 
+function computeLocalCoverage(item, rates, deduct = true) {
+  const isActive = item.active !== false;
+  const freq = String(item.frequency || 'SEMANAL').toUpperCase();
+  const spentToday = Math.max(0, Math.round(Number(item.spent_today) || 0));
+  const spentWeek = Math.max(0, Math.round(Number(item.spent_week) || 0));
+  const spentFortnight = Math.max(0, Math.round(Number(item.spent_fortnight) || 0));
+  const spentMonth = Math.max(0, Math.round(Number(item.spent_month) || 0));
+
+  let periodTarget = rates.weekly;
+  let spentInPeriod = spentWeek;
+  let periodLabel = 'Semana';
+  let coveredBadge = 'Semana cubierta';
+
+  if (freq === 'DIARIO') {
+    periodTarget = rates.daily;
+    spentInPeriod = spentToday;
+    periodLabel = 'Hoy';
+    coveredBadge = 'Hoy cubierto';
+  } else if (freq === 'QUINCENAL') {
+    periodTarget = rates.biweekly;
+    spentInPeriod = spentFortnight;
+    periodLabel = 'Quincena';
+    coveredBadge = 'Quincena cubierta';
+  } else if (freq === 'MENSUAL') {
+    periodTarget = rates.monthly;
+    spentInPeriod = spentMonth;
+    periodLabel = 'Mes';
+    coveredBadge = 'Mes cubierto';
+  }
+
+  const periodRemaining = isActive ? Math.max(0, periodTarget - spentInPeriod) : 0;
+  const isPeriodCovered = isActive && periodTarget > 0 && periodRemaining === 0;
+
+  if (!isActive) {
+    return {
+      period_label: periodLabel,
+      covered_badge: coveredBadge,
+      period_target: 0,
+      spent_in_period: spentInPeriod,
+      period_remaining: 0,
+      is_period_covered: false,
+      to_save_week: 0,
+      to_save_today: 0,
+      deducted_week: 0,
+      deducted_today: 0
+    };
+  }
+
+  if (!deduct) {
+    return {
+      period_label: periodLabel,
+      covered_badge: coveredBadge,
+      period_target: periodTarget,
+      spent_in_period: spentInPeriod,
+      period_remaining: periodRemaining,
+      is_period_covered: isPeriodCovered,
+      to_save_week: rates.weekly,
+      to_save_today: rates.daily,
+      deducted_week: 0,
+      deducted_today: 0
+    };
+  }
+
+  let toSaveWeek = 0;
+  if (freq === 'MENSUAL' || freq === 'QUINCENAL') {
+    const spentBeforeThisWeek = Math.max(0, spentInPeriod - spentWeek);
+    const remainingAtWeekStart = Math.max(0, periodTarget - spentBeforeThisWeek);
+    const weekNeeded = Math.min(rates.weekly, remainingAtWeekStart);
+    toSaveWeek = Math.max(0, weekNeeded - spentWeek);
+  } else {
+    toSaveWeek = Math.max(0, rates.weekly - spentWeek);
+  }
+
+  let toSaveToday = 0;
+  if (freq === 'DIARIO') {
+    toSaveToday = Math.max(0, rates.daily - spentToday);
+  } else {
+    const spentBeforeTodayInWeek = Math.max(0, spentWeek - spentToday);
+    let remainingAtDayStartInWeek = 0;
+    if (freq === 'MENSUAL' || freq === 'QUINCENAL') {
+      const spentBeforeThisWeek = Math.max(0, spentInPeriod - spentWeek);
+      const remainingAtWeekStart = Math.max(0, periodTarget - spentBeforeThisWeek);
+      const weekCap = Math.min(rates.weekly, remainingAtWeekStart);
+      remainingAtDayStartInWeek = Math.max(0, weekCap - spentBeforeTodayInWeek);
+    } else {
+      remainingAtDayStartInWeek = Math.max(0, rates.weekly - spentBeforeTodayInWeek);
+    }
+    const dayNeeded = Math.min(rates.daily, remainingAtDayStartInWeek);
+    toSaveToday = Math.max(0, dayNeeded - spentToday);
+  }
+
+  return {
+    period_label: periodLabel,
+    covered_badge: coveredBadge,
+    period_target: periodTarget,
+    spent_in_period: spentInPeriod,
+    period_remaining: periodRemaining,
+    is_period_covered: isPeriodCovered,
+    to_save_week: toSaveWeek,
+    to_save_today: toSaveToday,
+    deducted_week: Math.max(0, rates.weekly - toSaveWeek),
+    deducted_today: Math.max(0, rates.daily - toSaveToday)
+  };
+}
+
 export default function ProductionFinancialPlanner({
   financialData,
   loadingFinancial,
@@ -97,7 +202,9 @@ export default function ProductionFinancialPlanner({
           expense_category: it.expense_category || '',
           expense_keywords: Array.isArray(it.expense_keywords) ? it.expense_keywords.join(', ') : (it.expense_keywords || ''),
           spent_today: Number(it.spent_today) || 0,
-          spent_week: Number(it.spent_week) || 0
+          spent_week: Number(it.spent_week) || 0,
+          spent_fortnight: Number(it.spent_fortnight) || 0,
+          spent_month: Number(it.spent_month) || 0
         }))
       });
     }
@@ -121,9 +228,11 @@ export default function ProductionFinancialPlanner({
 
     const enriched = items.map((it) => {
       const rates = computeLocalRates(it, effectiveOperatingDays, weeksPerMonth);
+      const coverage = computeLocalCoverage(it, rates, deduct);
       return {
         ...it,
-        rates
+        rates,
+        ...coverage
       };
     });
 
@@ -131,19 +240,25 @@ export default function ProductionFinancialPlanner({
     const fixItems = enriched.filter((i) => i.group === 'FIJO_OPERATIVO');
 
     const sumRate = (list, key) => list.reduce((acc, x) => acc + (x.rates[key] || 0), 0);
-    const sumSpent = (list, key) => list.reduce((acc, x) => acc + (Number(x[key]) || 0), 0);
+    const sumField = (list, key) => list.reduce((acc, x) => acc + (Number(x[key]) || 0), 0);
 
     const varDaily = sumRate(varItems, 'daily');
     const varWeekly = sumRate(varItems, 'weekly');
     const varMonthly = sumRate(varItems, 'monthly');
-    const varSpentToday = sumSpent(varItems, 'spent_today');
-    const varSpentWeek = sumSpent(varItems, 'spent_week');
+    const varToSaveToday = deduct ? sumField(varItems, 'to_save_today') : varDaily;
+    const varToSaveWeek = deduct ? sumField(varItems, 'to_save_week') : varWeekly;
+    const varDeductedToday = deduct ? sumField(varItems, 'deducted_today') : 0;
+    const varDeductedWeek = deduct ? sumField(varItems, 'deducted_week') : 0;
+    const coveredVarItems = varItems.filter((i) => i.is_period_covered);
 
     const fixDaily = sumRate(fixItems, 'daily');
     const fixWeekly = sumRate(fixItems, 'weekly');
     const fixMonthly = sumRate(fixItems, 'monthly');
-    const fixSpentToday = sumSpent(fixItems, 'spent_today');
-    const fixSpentWeek = sumSpent(fixItems, 'spent_week');
+    const fixToSaveToday = deduct ? sumField(fixItems, 'to_save_today') : fixDaily;
+    const fixToSaveWeek = deduct ? sumField(fixItems, 'to_save_week') : fixWeekly;
+    const fixDeductedToday = deduct ? sumField(fixItems, 'deducted_today') : 0;
+    const fixDeductedWeek = deduct ? sumField(fixItems, 'deducted_week') : 0;
+    const coveredFixItems = fixItems.filter((i) => i.is_period_covered);
 
     const marginPct = financialData?.totals?.avg_gross_margin_pct || 43;
     const marginRatio = Math.min(0.85, Math.max(0.15, marginPct / 100));
@@ -164,8 +279,6 @@ export default function ProductionFinancialPlanner({
     if (envelopeMode === 'DAY') {
       const rev = dayData.food_revenue || 0;
       const env1 = dayData.envelope_1_recipes || 0;
-      const env2ToSave = deduct ? Math.max(0, varDaily - varSpentToday) : varDaily;
-      const env3ToSave = deduct ? Math.max(0, fixDaily - fixSpentToday) : fixDaily;
       const netProfit = Math.round(rev - env1 - varDaily - fixDaily);
       activeView = {
         label: `Cierre / Sobres del Día (${selectedDate || financialData?.target_date || 'Hoy'})`,
@@ -174,19 +287,17 @@ export default function ProductionFinancialPlanner({
         breakEven: dailyBreakEven,
         env1Recipes: env1,
         env2Quota: varDaily,
-        env2Spent: varSpentToday,
-        env2ToSave,
+        env2Spent: varDeductedToday,
+        env2ToSave: varToSaveToday,
         env3Quota: fixDaily,
-        env3Spent: fixSpentToday,
-        env3ToSave,
+        env3Spent: fixDeductedToday,
+        env3ToSave: fixToSaveToday,
         env4NetProfit: netProfit,
         isProjection: false
       };
     } else if (envelopeMode === 'WEEK') {
       const rev = weekData.food_revenue || 0;
       const env1 = weekData.envelope_1_recipes || 0;
-      const env2ToSave = deduct ? Math.max(0, varWeekly - varSpentWeek) : varWeekly;
-      const env3ToSave = deduct ? Math.max(0, fixWeekly - fixSpentWeek) : fixWeekly;
       const netProfit = Math.round(rev - env1 - varWeekly - fixWeekly);
       activeView = {
         label: `Acumulado de la Semana (${financialData?.week_range?.start || ''} a ${financialData?.week_range?.end || ''})`,
@@ -196,11 +307,11 @@ export default function ProductionFinancialPlanner({
         breakEven: weeklyBreakEven,
         env1Recipes: env1,
         env2Quota: varWeekly,
-        env2Spent: varSpentWeek,
-        env2ToSave,
+        env2Spent: varDeductedWeek,
+        env2ToSave: varToSaveWeek,
         env3Quota: fixWeekly,
-        env3Spent: fixSpentWeek,
-        env3ToSave,
+        env3Spent: fixDeductedWeek,
+        env3ToSave: fixToSaveWeek,
         env4NetProfit: netProfit,
         isProjection: false
       };
@@ -211,19 +322,21 @@ export default function ProductionFinancialPlanner({
       const env1 = Math.round(planAnalysis?.totalMaterialsCost || 0);
       const qVar = isDailyPlan ? varDaily : varWeekly;
       const qFix = isDailyPlan ? fixDaily : fixWeekly;
+      const netVar = isDailyPlan ? varToSaveToday : varToSaveWeek;
+      const netFix = isDailyPlan ? fixToSaveToday : fixToSaveWeek;
       const netProfit = Math.round(rev - env1 - qVar - qFix);
       activeView = {
-        label: `Simulación al cumplir Meta ${isDailyPlan ? 'Diaria' : 'Semanal'} del Plan (${planAnalysis?.totalPlannedUnits || 0} uds)`,
+        label: `Simulación al cumplir Meta ${isDailyPlan ? 'Diaria (1 día)' : `Semanal (${effectiveOperatingDays} días)`} del Plan (${planAnalysis?.totalPlannedUnits || 0} uds)`,
         ordersCount: null,
         revenue: rev,
         breakEven: isDailyPlan ? dailyBreakEven : weeklyBreakEven,
         env1Recipes: env1,
         env2Quota: qVar,
-        env2Spent: 0,
-        env2ToSave: qVar,
+        env2Spent: Math.max(0, qVar - netVar),
+        env2ToSave: netVar,
         env3Quota: qFix,
-        env3Spent: 0,
-        env3ToSave: qFix,
+        env3Spent: Math.max(0, qFix - netFix),
+        env3ToSave: netFix,
         env4NetProfit: netProfit,
         isProjection: true
       };
@@ -232,12 +345,18 @@ export default function ProductionFinancialPlanner({
     return {
       varItems,
       fixItems,
+      coveredVarItems,
+      coveredFixItems,
       varDaily,
       varWeekly,
       varMonthly,
+      varToSaveToday,
+      varToSaveWeek,
       fixDaily,
       fixWeekly,
       fixMonthly,
+      fixToSaveToday,
+      fixToSaveWeek,
       combinedDaily,
       combinedWeekly,
       combinedMonthly,
@@ -527,12 +646,17 @@ export default function ProductionFinancialPlanner({
             </div>
             <div style={{ fontSize: '11.5px', color: 'var(--ds-text-secondary)', marginTop: '4px' }}>
               Cuota total: <strong>{formatCurrency(activeView.env2Quota)}</strong>
-              {!activeView.isProjection && liveComputed.deduct && activeView.env2Spent > 0 && (
+              {liveComputed.deduct && activeView.env2Spent > 0 && (
                 <span style={{ color: '#10b981', marginLeft: '6px', fontWeight: '700' }}>
-                  (Ya compraste {formatCurrency(activeView.env2Spent)})
+                  (Cubierto {formatCurrency(activeView.env2Spent)})
                 </span>
               )}
             </div>
+            {liveComputed.deduct && liveComputed.coveredVarItems.length > 0 && (
+              <div style={{ marginTop: '6px', fontSize: '10.8px', color: '#059669', fontWeight: '700' }}>
+                ✓ En $0 ({liveComputed.coveredVarItems.map((c) => `${c.name.split('(')[0].trim()} · ${c.period_label}`).join(', ')})
+              </div>
+            )}
             <div style={{ marginTop: '6px', fontSize: '11px', color: 'var(--ds-text-muted)' }}>
               Mayonesa, piña, lechuga diaria, aceite ({formatCurrency(liveComputed.varWeekly)}/sem • {formatCurrency(liveComputed.varMonthly)}/mes)
             </div>
@@ -557,12 +681,17 @@ export default function ProductionFinancialPlanner({
             </div>
             <div style={{ fontSize: '11.5px', color: 'var(--ds-text-secondary)', marginTop: '4px' }}>
               Cuota total: <strong>{formatCurrency(activeView.env3Quota)}</strong>
-              {!activeView.isProjection && liveComputed.deduct && activeView.env3Spent > 0 && (
+              {liveComputed.deduct && activeView.env3Spent > 0 && (
                 <span style={{ color: '#10b981', marginLeft: '6px', fontWeight: '700' }}>
-                  (Ya pagaste {formatCurrency(activeView.env3Spent)})
+                  (Cubierto {formatCurrency(activeView.env3Spent)})
                 </span>
               )}
             </div>
+            {liveComputed.deduct && liveComputed.coveredFixItems.length > 0 && (
+              <div style={{ marginTop: '6px', fontSize: '10.8px', color: '#059669', fontWeight: '700' }}>
+                ✓ En $0 ({liveComputed.coveredFixItems.map((c) => `${c.name.split('(')[0].trim()} · ${c.period_label}`).join(', ')})
+              </div>
+            )}
             <div style={{ marginTop: '6px', fontSize: '11px', color: 'var(--ds-text-muted)' }}>
               Cocinero, arriendo, publicidad, gas, aseo ({formatCurrency(liveComputed.fixWeekly)}/sem • {formatCurrency(liveComputed.fixMonthly)}/mes)
             </div>
@@ -772,7 +901,7 @@ export default function ProductionFinancialPlanner({
                       <th style={{ padding: '8px 10px', textAlign: 'right' }}>Reserva / Día</th>
                       <th style={{ padding: '8px 10px', textAlign: 'right' }}>Semanal</th>
                       <th style={{ padding: '8px 10px', textAlign: 'right' }}>Mensual</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'right' }}>Gastado Sem.</th>
+                      <th style={{ padding: '8px 10px', textAlign: 'right', minWidth: '155px' }}>Pagado en Periodo</th>
                       <th style={{ padding: '8px 8px', width: '38px' }} />
                     </tr>
                   </thead>
@@ -819,17 +948,65 @@ export default function ProductionFinancialPlanner({
                             ))}
                           </select>
                         </td>
-                        <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: '800', color: sec.badgeColor, whiteSpace: 'nowrap' }}>
-                          {formatCurrency(row.rates.daily)}
+                        <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: '800', color: liveComputed.deduct && row.is_period_covered ? '#10b981' : sec.badgeColor, whiteSpace: 'nowrap' }}>
+                          {liveComputed.deduct && row.is_period_covered ? (
+                            <div>
+                              <div>$ 0 hoy</div>
+                              <div style={{ fontSize: '10px', color: 'var(--ds-text-muted)', fontWeight: '500', textDecoration: 'line-through' }}>
+                                {formatCurrency(row.rates.daily)}
+                              </div>
+                            </div>
+                          ) : (
+                            formatCurrency(row.rates.daily)
+                          )}
                         </td>
-                        <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: '600', whiteSpace: 'nowrap' }}>
-                          {formatCurrency(row.rates.weekly)}
+                        <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: '600', whiteSpace: 'nowrap', color: liveComputed.deduct && row.is_period_covered ? '#10b981' : 'inherit' }}>
+                          {liveComputed.deduct && row.is_period_covered ? (
+                            <div>
+                              <div>$ 0 sem.</div>
+                              <div style={{ fontSize: '10px', color: 'var(--ds-text-muted)', fontWeight: '500', textDecoration: 'line-through' }}>
+                                {formatCurrency(row.rates.weekly)}
+                              </div>
+                            </div>
+                          ) : (
+                            formatCurrency(row.rates.weekly)
+                          )}
                         </td>
                         <td style={{ padding: '6px 10px', textAlign: 'right', color: 'var(--ds-text-secondary)', whiteSpace: 'nowrap' }}>
                           {formatCurrency(row.rates.monthly)}
                         </td>
-                        <td style={{ padding: '6px 10px', textAlign: 'right', whiteSpace: 'nowrap', color: row.spent_week > 0 ? '#10b981' : 'var(--ds-text-muted)', fontWeight: row.spent_week > 0 ? '700' : '400' }}>
-                          {formatCurrency(row.spent_week || 0)}
+                        <td style={{ padding: '6px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {row.is_period_covered ? (
+                            <div>
+                              <span style={{
+                                display: 'inline-block',
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                background: 'rgba(16, 185, 129, 0.14)',
+                                color: '#059669',
+                                fontWeight: '800',
+                                fontSize: '10.5px'
+                              }}>
+                                ✓ {row.covered_badge}
+                              </span>
+                              <div style={{ fontSize: '10.5px', color: '#10b981', fontWeight: '700', marginTop: '2px' }}>
+                                {formatCurrency(row.spent_in_period)}
+                              </div>
+                            </div>
+                          ) : row.spent_in_period > 0 ? (
+                            <div>
+                              <div style={{ color: '#10b981', fontWeight: '700', fontSize: '11.5px' }}>
+                                {formatCurrency(row.spent_in_period)} <span style={{ color: 'var(--ds-text-muted)', fontWeight: '500' }}>({row.period_label})</span>
+                              </div>
+                              <div style={{ fontSize: '10px', color: '#d97706', fontWeight: '600' }}>
+                                Falta {row.period_label.toLowerCase()}: {formatCurrency(row.period_remaining)}
+                              </div>
+                            </div>
+                          ) : (
+                            <span style={{ color: 'var(--ds-text-muted)', fontSize: '11px' }}>
+                              $ 0 ({row.period_label})
+                            </span>
+                          )}
                         </td>
                         <td style={{ padding: '6px 8px', textAlign: 'center' }}>
                           <button
