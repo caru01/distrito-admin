@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { API_URL } from '../config/api';
 import { formatCurrency, formatDateTime, formatDateOnly } from '../utils/formatters';
+import ProductionFinancialPlanner from '../components/ProductionFinancialPlanner';
 
 const authFetch = (url, options = {}) => {
   const token = sessionStorage.getItem('distrito_admin_token');
@@ -345,12 +346,67 @@ export default function AdminInventario() {
     }
   }, [fetchAuth]);
 
+  // Estado Financiero / Sobres Diarios y Presupuesto Operativo Editable
+  const [financialData, setFinancialData] = useState(null);
+  const [loadingFinancial, setLoadingFinancial] = useState(false);
+  const [savingBudget, setSavingBudget] = useState(false);
+  const [financialDate, setFinancialDate] = useState(() => {
+    const now = new Date();
+    const col = new Date(now.toLocaleString('en-US', { timeZone: 'America/Bogota' }));
+    const y = col.getFullYear();
+    const m = String(col.getMonth() + 1).padStart(2, '0');
+    const d = String(col.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  });
+
+  const loadFinancialSummary = useCallback(async (dateOverride) => {
+    setLoadingFinancial(true);
+    try {
+      const dt = dateOverride || financialDate;
+      const q = dt ? `?date=${encodeURIComponent(dt)}` : '';
+      const res = await fetchAuth(`${API_URL}/admin/production/financial-summary${q}`);
+      if (res.ok) {
+        const data = await res.json();
+        setFinancialData(data);
+      }
+    } catch (err) {
+      console.error('Error cargando resumen financiero de producción:', err);
+    } finally {
+      setLoadingFinancial(false);
+    }
+  }, [fetchAuth, financialDate]);
+
+  const handleSaveFinancialBudget = useCallback(async (budgetPayload) => {
+    setSavingBudget(true);
+    try {
+      const res = await fetchAuth(`${API_URL}/admin/production/financial-budget`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ budget: budgetPayload })
+      });
+      if (!res.ok) {
+        showToast('No fue posible guardar el presupuesto operativo', 'error');
+        return false;
+      }
+      await loadFinancialSummary();
+      showToast('✓ Presupuesto guardado y reservas recalculadas automáticamente');
+      return true;
+    } catch (err) {
+      console.error('Error guardando presupuesto:', err);
+      showToast('Error de red al guardar el presupuesto', 'error');
+      return false;
+    } finally {
+      setSavingBudget(false);
+    }
+  }, [fetchAuth, loadFinancialSummary, showToast]);
+
   // Recargar datos y plan siempre que se abra la pestaña de Plan de Producción
   useEffect(() => {
     if (activeTab === 'plan_produccion') {
       loadProductionPlan();
+      loadFinancialSummary();
     }
-  }, [activeTab, loadProductionPlan]);
+  }, [activeTab, loadProductionPlan, loadFinancialSummary]);
 
   // Persistir en la base de datos Neon con debounce (400ms)
   const persistProductionPlan = useCallback((updatedPlan) => {
@@ -434,6 +490,42 @@ export default function AdminInventario() {
     showToast(`Meta de ${qty} unidades guardada en la base de datos`);
   }, [products, recipes, persistProductionPlan, showToast]);
 
+  const handleApplySuggestedTargets = useCallback(() => {
+    const isDaily = (financialData?.budget?.horizon || 'SEMANAL') === 'DIARIO';
+    const suggested = isDaily
+      ? financialData?.history_28d?.suggested_daily_targets
+      : financialData?.history_28d?.suggested_weekly_targets;
+
+    if (!suggested || Object.keys(suggested).length === 0) {
+      showToast('Aún no hay suficiente historial de ventas de los últimos 28 días', 'error');
+      return;
+    }
+
+    const validProductIds = new Set(products.map((p) => String(p.id)));
+    const nextPlan = {};
+    Object.entries(suggested).forEach(([pid, qty]) => {
+      if (validProductIds.has(String(pid)) && Number(qty) > 0) {
+        nextPlan[String(pid)] = Number(qty);
+      }
+    });
+
+    setProductionPlan(nextPlan);
+    persistProductionPlan(nextPlan);
+    showToast(`✓ Metas ${isDaily ? 'diarias' : 'semanales'} autocompletadas según tu promedio real de las últimas 4 semanas`);
+  }, [financialData, products, persistProductionPlan, showToast]);
+
+  // Mapa de componentes de combos (fallback si un combo no tiene receta directa)
+  const comboComponentsMap = useMemo(() => {
+    const map = {};
+    const list = financialData?.combo_components || [];
+    list.forEach((cc) => {
+      const key = String(cc.combo_product_id);
+      if (!map[key]) map[key] = [];
+      map[key].push(cc);
+    });
+    return map;
+  }, [financialData]);
+
   // Mapa de sub-recetas: target_inventory_id -> lista de ingredientes
   const subrecipesMap = useMemo(() => {
     const map = {};
@@ -479,15 +571,38 @@ export default function AdminInventario() {
     return Array.from(cats).sort();
   }, [products]);
 
-  // Análisis MRP Completo
+  // Resuelve recetas efectivas de un producto (directas o expandiendo componentes de combo sin duplicar)
+  const getEffectiveProductRecipes = useCallback((prodId) => {
+    const direct = productRecipesMap[String(prodId)] || [];
+    if (direct.length > 0) return direct;
+    const comps = comboComponentsMap[String(prodId)] || [];
+    if (comps.length === 0) return [];
+    const combined = [];
+    comps.forEach((cc) => {
+      const compQty = Math.max(1, Number(cc.quantity) || 1);
+      const compRcp = productRecipesMap[String(cc.component_product_id)] || [];
+      compRcp.forEach((r) => {
+        combined.push({
+          ...r,
+          quantity: (Number(r.quantity) || 0) * compQty
+        });
+      });
+    });
+    return combined;
+  }, [productRecipesMap, comboComponentsMap]);
+
+  // Análisis MRP Completo (con cobertura en días y semáforo de urgencia)
   const planAnalysis = useMemo(() => {
     const activeProducts = [];
     let totalPlannedUnits = 0;
     const requirementsMap = {}; // inventory_id -> { insumo, requiredQty, usedIn: [] }
+    const isDailyPlan = (financialData?.budget?.horizon || 'SEMANAL') === 'DIARIO';
+    const operatingDays = Math.max(1, Number(financialData?.schedule?.operating_days_per_week) || 5);
+    const planDaysSpan = isDailyPlan ? 1 : operatingDays;
 
     products.forEach((prod) => {
       const target = Number(productionPlan[prod.id] || productionPlan[String(prod.id)]) || 0;
-      const prodRecipes = productRecipesMap[String(prod.id)] || [];
+      const prodRecipes = getEffectiveProductRecipes(prod.id);
       const hasRecipe = prodRecipes.length > 0;
 
       let maxPossibleWithStock = null;
@@ -613,6 +728,14 @@ export default function AdminInventario() {
       const unitCost = Number(item.insumo.average_cost) || Number(item.insumo.unit_cost) || 0;
       const estimatedCost = deficit * unitCost;
 
+      // Ritmo diario según horizonte del plan para semáforo "Cuándo comprar"
+      const dailyBurn = required / Math.max(1, planDaysSpan);
+      const daysCoverage = dailyBurn > 0 ? Math.max(0, stock / dailyBurn) : 99;
+      let urgency = 'OK'; // 'CRITICAL' | 'SOON' | 'OK'
+      if (isDeficit) {
+        urgency = (stock <= 0 || daysCoverage < 1.2) ? 'CRITICAL' : 'SOON';
+      }
+
       let purchaseSuggested = null;
       const conv = Number(item.insumo.conversion_factor) || 1;
       const pUnit = item.insumo.purchase_unit;
@@ -630,19 +753,24 @@ export default function AdminInventario() {
         isDeficit,
         unitCost,
         estimatedCost,
-        purchaseSuggested
+        purchaseSuggested,
+        dailyBurn,
+        daysCoverage: Math.round(daysCoverage * 10) / 10,
+        urgency
       };
     });
 
     insumosList.sort((a, b) => {
-      if (a.isDeficit && !b.isDeficit) return -1;
-      if (!a.isDeficit && b.isDeficit) return 1;
+      const rank = { CRITICAL: 0, SOON: 1, OK: 2 };
+      if (rank[a.urgency] !== rank[b.urgency]) return rank[a.urgency] - rank[b.urgency];
       return b.estimatedCost - a.estimatedCost;
     });
 
     const deficitItems = insumosList.filter((i) => i.isDeficit);
+    const urgentItems = insumosList.filter((i) => i.urgency === 'CRITICAL');
     const sufficientItems = insumosList.filter((i) => !i.isDeficit);
     const totalEstimatedCost = deficitItems.reduce((acc, curr) => acc + curr.estimatedCost, 0);
+    const urgentEstimatedCost = urgentItems.reduce((acc, curr) => acc + curr.estimatedCost, 0);
     const coveragePct = insumosList.length > 0
       ? Math.round((sufficientItems.length / insumosList.length) * 100)
       : 100;
@@ -659,16 +787,20 @@ export default function AdminInventario() {
       totalPlannedUnits,
       insumosList,
       deficitItems,
+      urgentItems,
       sufficientItems,
       totalEstimatedCost,
+      urgentEstimatedCost,
       totalProjectedRevenue,
       totalMaterialsCost,
       projectedGrossProfit,
       projectedMarginPct,
       coveragePct,
+      planDaysSpan,
+      isDailyPlan,
       missingRecipesCount: activeProducts.filter((p) => !p.hasRecipe).length
     };
-  }, [products, productionPlan, productRecipesMap, insumosMap, expandSubrecipesInPlan, subrecipesMap]);
+  }, [products, productionPlan, getEffectiveProductRecipes, insumosMap, expandSubrecipesInPlan, subrecipesMap, financialData]);
 
   const filteredPlanProducts = useMemo(() => {
     return products.filter((p) => {
@@ -683,6 +815,7 @@ export default function AdminInventario() {
 
   const filteredPlanInsumos = useMemo(() => {
     return planAnalysis.insumosList.filter((it) => {
+      if (planInsumoFilter === 'URGENT' && it.urgency !== 'CRITICAL') return false;
       if (planInsumoFilter === 'DEFICIT' && !it.isDeficit) return false;
       if (planInsumoFilter === 'SUFFICIENT' && it.isDeficit) return false;
       if (planInsumoSearch.trim()) {
@@ -4743,10 +4876,11 @@ export default function AdminInventario() {
                   loadRecipes();
                   loadSubrecipes();
                   loadProductionPlan();
-                  showToast('Stock y plan actualizados desde Neon');
+                  loadFinancialSummary();
+                  showToast('Stock, plan y sobres financieros actualizados desde Neon');
                 }}
                 className="ds-btn ds-btn-secondary ds-btn-sm"
-                title="Sincronizar stock actual y metas con la base de datos"
+                title="Sincronizar stock actual, metas y resumen financiero con la base de datos"
               >
                 <RefreshCw size={14} /> Recargar Stock y Plan
               </button>
@@ -4785,6 +4919,22 @@ export default function AdminInventario() {
               )}
             </div>
           </div>
+
+          {/* TABLERO FINANCIERO DE SOBRES DIARIOS / SEMANALES & PRESUPUESTO EDITABLE */}
+          <ProductionFinancialPlanner
+            financialData={financialData}
+            loadingFinancial={loadingFinancial}
+            selectedDate={financialDate}
+            onDateChange={(nextDate) => {
+              setFinancialDate(nextDate);
+              loadFinancialSummary(nextDate);
+            }}
+            onReloadFinancial={() => loadFinancialSummary()}
+            onSaveBudget={handleSaveFinancialBudget}
+            savingBudget={savingBudget}
+            planAnalysis={planAnalysis}
+            onApplySuggestedTargets={handleApplySuggestedTargets}
+          />
 
           {/* TARJETAS KPI DE RESUMEN EJECUTIVO */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px' }}>
@@ -4855,7 +5005,9 @@ export default function AdminInventario() {
                 {planAnalysis.deficitItems.length} <span style={{ fontSize: '13px', fontWeight: '500' }}>ítems en déficit</span>
               </div>
               <div style={{ fontSize: '12px', color: planAnalysis.deficitItems.length > 0 ? '#ef4444' : '#10b981', marginTop: '4px' }}>
-                {planAnalysis.deficitItems.length > 0 ? 'Requieren compra para cumplir meta' : '✓ Stock 100% garantizado'}
+                {planAnalysis.deficitItems.length > 0
+                  ? `${planAnalysis.urgentItems.length} urgentes HOY (${formatCurrency(planAnalysis.urgentEstimatedCost)})`
+                  : '✓ Stock 100% garantizado'}
               </div>
             </div>
 
@@ -4916,9 +5068,18 @@ export default function AdminInventario() {
             <div className="ds-card" style={{ padding: '16px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
                 <h4 style={{ margin: 0, fontSize: '15px', fontWeight: '800', color: 'var(--ds-text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <ChefHat size={16} color="var(--ds-primary)" /> 1. Metas por Producto
+                  <ChefHat size={16} color="var(--ds-primary)" /> 1. Metas por Producto ({planAnalysis.isDailyPlan ? 'Diaria' : 'Semanal'})
                 </h4>
-                <div style={{ display: 'flex', gap: '4px' }}>
+                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleApplySuggestedTargets}
+                    className="ds-btn ds-btn-secondary ds-btn-sm"
+                    style={{ fontSize: '11px', padding: '3px 8px', borderColor: '#7c3aed', color: '#7c3aed', fontWeight: '700' }}
+                    title="Autocompletar metas según el promedio real vendido en las últimas 4 semanas"
+                  >
+                    <Sparkles size={12} /> Sugerir (4 sem.)
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleSetCommonPreset(50)}
@@ -4997,9 +5158,13 @@ export default function AdminInventario() {
                 ) : (
                   filteredPlanProducts.map((p) => {
                     const target = Number(productionPlan[p.id] || productionPlan[String(p.id)]) || 0;
-                    const prodRecipes = productRecipesMap[String(p.id)] || [];
+                    const prodRecipes = getEffectiveProductRecipes(p.id);
                     const hasRecipe = prodRecipes.length > 0;
                     const isConfigured = target > 0;
+                    const soldInPeriod = planAnalysis.isDailyPlan
+                      ? Number(financialData?.envelopes?.day?.sold_by_product?.[String(p.id)] || 0)
+                      : Number(financialData?.envelopes?.week?.sold_by_product?.[String(p.id)] || 0);
+                    const remainingToSell = Math.max(0, target - soldInPeriod);
 
                     // Cuánto alcanza con stock actual
                     let maxWithStock = 0;
@@ -5082,12 +5247,25 @@ export default function AdminInventario() {
                           )}
                         </div>
 
-                        {/* Capacidad con stock actual */}
+                        {/* Capacidad con stock actual + Progreso vendido */}
                         {hasRecipe && (
-                          <div style={{ fontSize: '11.5px', marginTop: '6px', color: maxWithStock >= (target || 1) ? '#10b981' : '#f59e0b', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <div style={{ fontSize: '11.5px', marginTop: '6px', color: maxWithStock >= (target || 1) ? '#10b981' : '#f59e0b', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
                             <span>Stock actual rinde para: <strong>{maxWithStock} uds</strong></span>
                             {bottleNeck && maxWithStock < 100 && (
                               <span style={{ color: 'var(--ds-text-muted)' }}> (Limitante: {bottleNeck})</span>
+                            )}
+                          </div>
+                        )}
+                        {(isConfigured || soldInPeriod > 0) && (
+                          <div style={{ fontSize: '11px', marginTop: '4px', color: 'var(--ds-text-secondary)', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span>
+                              Vendidas {planAnalysis.isDailyPlan ? 'hoy' : 'esta sem.'}:{' '}
+                              <strong style={{ color: '#3b82f6' }}>{soldInPeriod} uds</strong>
+                            </span>
+                            {isConfigured && (
+                              <span>
+                                • Por vender: <strong>{remainingToSell} uds</strong>
+                              </span>
                             )}
                           </div>
                         )}
@@ -5193,11 +5371,20 @@ export default function AdminInventario() {
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
+                    onClick={() => setPlanInsumoFilter('URGENT')}
+                    className={`ds-btn ds-btn-sm ${planInsumoFilter === 'URGENT' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
+                    style={planInsumoFilter === 'URGENT' ? { background: '#dc2626', borderColor: '#dc2626', color: '#fff' } : {}}
+                    title="Insumos que se agotan en menos de 1 día de operación o están en 0"
+                  >
+                    🔴 Comprar HOY ({planAnalysis.urgentItems.length})
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPlanInsumoFilter('DEFICIT')}
                     className={`ds-btn ds-btn-sm ${planInsumoFilter === 'DEFICIT' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
                     style={planInsumoFilter === 'DEFICIT' ? { background: '#ef4444', borderColor: '#ef4444', color: '#fff' } : {}}
                   >
-                    <AlertTriangle size={13} /> Faltantes a Comprar ({planAnalysis.deficitItems.length})
+                    <AlertTriangle size={13} /> Faltantes Semana ({planAnalysis.deficitItems.length})
                   </button>
                   <button
                     type="button"
@@ -5273,8 +5460,23 @@ export default function AdminInventario() {
                             }}
                           >
                             <td style={{ padding: '10px 12px' }}>
-                              <div style={{ fontWeight: '700', color: 'var(--ds-text-primary)' }}>
-                                {it.insumo.name}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{ fontWeight: '700', color: 'var(--ds-text-primary)' }}>
+                                  {it.insumo.name}
+                                </span>
+                                {it.urgency === 'CRITICAL' ? (
+                                  <span style={{ fontSize: '10px', fontWeight: '800', padding: '1px 6px', borderRadius: '999px', background: 'rgba(220, 38, 38, 0.14)', color: '#dc2626', border: '1px solid rgba(220, 38, 38, 0.35)' }}>
+                                    🔴 Comprar HOY ({it.currentStock <= 0 ? 'Agotado' : `${it.daysCoverage}d`})
+                                  </span>
+                                ) : it.urgency === 'SOON' ? (
+                                  <span style={{ fontSize: '10px', fontWeight: '800', padding: '1px 6px', borderRadius: '999px', background: 'rgba(245, 158, 11, 0.14)', color: '#d97706', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+                                    🟡 Rinde {it.daysCoverage}d (reponer pronto)
+                                  </span>
+                                ) : (
+                                  <span style={{ fontSize: '10px', fontWeight: '700', padding: '1px 6px', borderRadius: '999px', background: 'rgba(16, 185, 129, 0.12)', color: '#059669' }}>
+                                    🟢 Cubre todo el plan ({it.daysCoverage}d+)
+                                  </span>
+                                )}
                               </div>
                               <div style={{ fontSize: '11px', color: 'var(--ds-text-muted)', marginTop: '2px' }}>
                                 {it.insumo.category || 'General'}
