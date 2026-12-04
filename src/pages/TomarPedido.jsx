@@ -211,6 +211,12 @@ export default function TomarPedido() {
             return 'WhatsApp';
           })(),
           paymentMethod: editOrder.payment_method || 'efectivo',
+          cashAmount: (() => {
+            if (String(editOrder.payment_method || '').toLowerCase() === 'efectivo' && editOrder.change_required !== null && editOrder.change_required !== undefined) {
+              return Number(editOrder.total || 0) + Number(editOrder.change_required || 0);
+            }
+            return undefined;
+          })(),
           cash_split: (() => {
             if (editOrder.notes && editOrder.notes.includes('Pago Compartido:')) {
               const m = editOrder.notes.match(/Pago Compartido:\s*\$([0-9.,]+)\s*efectivo/i);
