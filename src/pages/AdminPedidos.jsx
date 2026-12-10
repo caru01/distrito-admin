@@ -1511,7 +1511,22 @@ export default function AdminPedidos() {
                           )}
                         </div>
                       )}
-                      {order.notes && <div style={{ color: '#FCD34D', fontSize: '12px', marginTop: '6px', fontStyle: 'italic', padding: '4px 8px', backgroundColor: 'rgba(252,211,77,0.1)', borderRadius: '4px', display: 'inline-block' }}>Nota: {order.notes}</div>}
+                      {order.notes && (
+                        <div style={{
+                          color: 'var(--ds-text-secondary, #334155)',
+                          fontSize: '12px',
+                          marginTop: '6px',
+                          padding: '4px 9px',
+                          backgroundColor: 'var(--ds-bg-elevated, #F1F5F9)',
+                          border: '1px solid var(--ds-border, #E2E8F0)',
+                          borderLeft: '3px solid #64748B',
+                          borderRadius: '6px',
+                          display: 'inline-block',
+                          lineHeight: '1.35'
+                        }}>
+                          <strong style={{ color: 'var(--ds-text-primary, #0F172A)', fontWeight: 700 }}>Nota:</strong> {order.notes}
+                        </div>
+                      )}
                     </td>
                     <td>{getSourceIcon(order.source || 'Web')}</td>
                     <td><div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '7px' }}>{getStatusBadge(order.status || 'Nuevo', order)}{order.status === 'Entregado' && getDeliveryDurationText(order) && <small style={{ color: '#10B981', fontWeight: 700 }}>{getDeliveryDurationText(order)}</small>}</div></td>

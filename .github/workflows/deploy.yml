@@ -50,4 +50,9 @@ jobs:
             npm install --no-audit --no-fund
             npm run build
 
+            if [ -d "/var/www/distric_house/admin" ] && [ -d "dist" ]; then
+              echo "🌐 Publicando compilación en /var/www/distric_house/admin/..."
+              cp -rf dist/* /var/www/distric_house/admin/
+            fi
+
             echo "🎉 ¡Compilación de Distric House Admin lista!"
