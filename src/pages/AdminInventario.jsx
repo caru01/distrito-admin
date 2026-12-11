@@ -13,6 +13,7 @@ import {
 import { API_URL } from '../config/api';
 import { formatCurrency, formatDateTime, formatDateOnly } from '../utils/formatters';
 import ProductionFinancialPlanner from '../components/ProductionFinancialPlanner';
+import PdfDocumentPreview, { isPdfSource, openPdfInNewTab } from '../components/PdfDocumentPreview';
 
 const authFetch = (url, options = {}) => {
   const token = sessionStorage.getItem('distrito_admin_token');
@@ -2240,7 +2241,7 @@ export default function AdminInventario() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.type === 'application/pdf') {
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
       if (file.size > 5 * 1024 * 1024) {
         showToast('El archivo PDF supera los 5MB. Sube un archivo más liviano.', 'error');
         e.target.value = '';
@@ -2248,7 +2249,11 @@ export default function AdminInventario() {
       }
       const reader = new FileReader();
       reader.onload = (event) => {
-        const dataUrl = event.target.result;
+        let dataUrl = String(event.target.result || '');
+        if (dataUrl.startsWith('data:') && !dataUrl.startsWith('data:application/pdf')) {
+          const commaIdx = dataUrl.indexOf(',');
+          if (commaIdx !== -1) dataUrl = `data:application/pdf;base64,${dataUrl.slice(commaIdx + 1)}`;
+        }
         if (isEdit) {
           setEditPurchaseForm((prev) => ({ ...prev, invoice_url: dataUrl }));
         } else {
@@ -8021,16 +8026,12 @@ export default function AdminInventario() {
 
             <div className="ds-modal-body" style={{ padding: '20px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '340px' }}>
               {viewInvoicePurchase.invoice_url ? (
-                viewInvoicePurchase.invoice_url.startsWith('data:application/pdf') ? (
-                  <div style={{ width: '100%', height: '520px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    <embed
-                      src={viewInvoicePurchase.invoice_url}
-                      type="application/pdf"
-                      width="100%"
-                      height="100%"
-                      style={{ borderRadius: '8px', border: '1px solid var(--ds-border)', background: '#fff' }}
-                    />
-                  </div>
+                isPdfSource(viewInvoicePurchase.invoice_url) ? (
+                  <PdfDocumentPreview
+                    src={viewInvoicePurchase.invoice_url}
+                    fileName={`Factura_Compra_${viewInvoicePurchase.id || 'adjunta'}.pdf`}
+                    height="480px"
+                  />
                 ) : (
                   <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', width: '100%', background: 'rgba(0,0,0,0.2)', padding: '12px', borderRadius: '8px', border: '1px solid var(--ds-border)' }}>
                     <img
@@ -8053,13 +8054,13 @@ export default function AdminInventario() {
                 <button
                   type="button"
                   onClick={() => {
+                    if (isPdfSource(viewInvoicePurchase.invoice_url)) {
+                      openPdfInNewTab(viewInvoicePurchase.invoice_url);
+                      return;
+                    }
                     const w = window.open('');
                     if (w) {
-                      if (viewInvoicePurchase.invoice_url.startsWith('data:application/pdf')) {
-                        w.document.write(`<iframe src="${viewInvoicePurchase.invoice_url}" frameborder="0" style="border:0; top:0px; left:0px; bottom:0px; right:0px; width:100%; height:100%;" allowfullscreen></iframe>`);
-                      } else {
-                        w.document.write(`<body style="margin:0; background:#0f172a; display:flex; justify-content:center; align-items:center; min-height:100vh;"><img src="${viewInvoicePurchase.invoice_url}" style="max-width:100%; max-height:100vh; object-fit:contain;" /></body>`);
-                      }
+                      w.document.write(`<body style="margin:0; background:#0f172a; display:flex; justify-content:center; align-items:center; min-height:100vh;"><img src="${viewInvoicePurchase.invoice_url}" style="max-width:100%; max-height:100vh; object-fit:contain;" /></body>`);
                     }
                   }}
                   className="ds-btn ds-btn-secondary ds-btn-sm"

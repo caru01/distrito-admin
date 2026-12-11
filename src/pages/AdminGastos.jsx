@@ -1,6 +1,7 @@
 import { API_URL } from '../config/api';
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, Calendar, DollarSign, Tag, FileText, X, Edit3, CreditCard, Camera, Eye } from 'lucide-react';
+import PdfDocumentPreview, { isPdfSource } from '../components/PdfDocumentPreview';
 
 // --- Fechas sin desfase de zona horaria ---
 // expense_date es un DATE (sin hora). Si se pasa por new Date()/toISOString() se interpreta
@@ -83,15 +84,20 @@ export default function AdminGastos() {
     const file = e.target.files[0];
     if (!file) return;
 
-    if (file.type === 'application/pdf') {
-      if (file.size > 2 * 1024 * 1024) {
-        alert('El PDF es demasiado grande. El límite es 2MB para asegurar una carga rápida.');
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
+      if (file.size > 5 * 1024 * 1024) {
+        alert('El PDF es demasiado grande. El límite es 5MB para asegurar una carga rápida.');
         e.target.value = '';
         return;
       }
       const reader = new FileReader();
       reader.onload = (event) => {
-        setFormData(prev => ({ ...prev, receipt_url: event.target.result }));
+        let result = String(event.target.result || '');
+        if (result.startsWith('data:') && !result.startsWith('data:application/pdf')) {
+          const commaIdx = result.indexOf(',');
+          if (commaIdx !== -1) result = `data:application/pdf;base64,${result.slice(commaIdx + 1)}`;
+        }
+        setFormData(prev => ({ ...prev, receipt_url: result }));
       };
       reader.readAsDataURL(file);
     } else {
@@ -613,12 +619,17 @@ export default function AdminGastos() {
                   <input type="file" accept="image/*,application/pdf" capture="environment" className="ds-input" style={{ padding: '8px' }} onChange={handlePhotoUpload} />
                   {formData.receipt_url && (
                     <div style={{ marginTop: '8px', position: 'relative', display: 'inline-block', width: '100%' }}>
-                      {formData.receipt_url.startsWith('data:application/pdf') ? (
-                        <embed src={formData.receipt_url} type="application/pdf" width="100%" height="200px" style={{ borderRadius: '8px', border: '1px solid var(--ds-border)' }} />
+                      {isPdfSource(formData.receipt_url) ? (
+                        <PdfDocumentPreview
+                          src={formData.receipt_url}
+                          fileName={`Gasto_${formData.expense_date || 'factura'}.pdf`}
+                          height="230px"
+                          compact
+                        />
                       ) : (
                         <img src={formData.receipt_url} alt="Comprobante" style={{ maxHeight: '100px', borderRadius: '8px', border: '1px solid var(--ds-border)' }} />
                       )}
-                      <button type="button" onClick={() => setFormData(f => ({...f, receipt_url: ''}))} style={{ position: 'absolute', top: -5, right: -5, background: 'red', color: 'white', borderRadius: '50%', border: 'none', width: '24px', height: '24px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10 }}><X size={14}/></button>
+                      <button type="button" onClick={() => setFormData(f => ({...f, receipt_url: ''}))} style={{ position: 'absolute', top: -8, right: -8, background: 'red', color: 'white', borderRadius: '50%', border: 'none', width: '24px', height: '24px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10 }}><X size={14}/></button>
                     </div>
                   )}
                 </div>
@@ -639,7 +650,7 @@ export default function AdminGastos() {
       {/* MODAL VER RESUMEN Y FOTO */}
       {viewGasto && (
         <div className="ds-modal-overlay" onClick={() => setViewGasto(null)} style={{ zIndex: 9999 }}>
-          <div className="ds-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '500px', width: '90%' }}>
+          <div className="ds-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: isPdfSource(viewGasto.receipt_url) ? '650px' : '500px', width: '92%' }}>
             <div className="ds-modal-header">
               <h2 className="ds-modal-title">Resumen del Gasto</h2>
               <button type="button" className="ds-modal-close" onClick={() => setViewGasto(null)}>
@@ -717,18 +728,22 @@ export default function AdminGastos() {
               {viewGasto.receipt_url && (
                 <div style={{ marginTop: '8px', width: '100%' }}>
                   <p style={{ margin: '0 0 8px 0', fontSize: '12px', color: '#BDBDBD' }}>Factura / Comprobante adjunto</p>
-                  <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', background: 'rgba(255,255,255,0.02)', padding: '10px', borderRadius: '8px', border: '1px solid var(--ds-border)', width: '100%' }}>
-                    {viewGasto.receipt_url.startsWith('data:application/pdf') ? (
-                      <embed src={viewGasto.receipt_url} type="application/pdf" width="100%" height="400px" style={{ borderRadius: '4px', border: 'none' }} />
-                    ) : (
+                  {isPdfSource(viewGasto.receipt_url) ? (
+                    <PdfDocumentPreview
+                      src={viewGasto.receipt_url}
+                      fileName={`Gasto_${viewGasto.id || 'comprobante'}_${expenseDateKey(viewGasto) || ''}.pdf`}
+                      height="440px"
+                    />
+                  ) : (
+                    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', background: 'rgba(255,255,255,0.02)', padding: '10px', borderRadius: '8px', border: '1px solid var(--ds-border)', width: '100%' }}>
                       <img 
                         src={viewGasto.receipt_url} 
                         alt="Comprobante" 
                         onClick={() => setZoomedImage(viewGasto.receipt_url)}
                         style={{ maxWidth: '100%', maxHeight: '400px', borderRadius: '4px', objectFit: 'contain', cursor: 'zoom-in' }} 
                       />
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
