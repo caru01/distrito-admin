@@ -1591,30 +1591,8 @@ export default function AdminAnuncios() {
                       <X size={16} />
                     </div>
 
-                    <div style={{ padding: '14px 16px 8px' }}>
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px',
-                          padding: '3px 10px',
-                          background: 'rgba(179, 4, 1, 0.08)',
-                          border: '1px solid rgba(179, 4, 1, 0.2)',
-                          borderRadius: '999px',
-                          color: '#B30401',
-                          fontSize: '0.72rem',
-                          fontWeight: 800,
-                          letterSpacing: '0.04em',
-                          textTransform: 'uppercase',
-                        }}
-                      >
-                        <img src={districStar} alt="" style={{ width: '12px', height: '12px' }} />
-                        <span>DISTRITO HOUSE • ESPECIAL</span>
-                      </span>
-                    </div>
-
                     {campaign.image_url ? (
-                      <div style={{ width: 'calc(100% - 20px)', margin: '0 auto', maxHeight: '220px', borderRadius: '14px', overflow: 'hidden', background: '#F9FAFB', border: '1px solid rgba(0, 0, 0, 0.04)' }}>
+                      <div style={{ width: 'calc(100% - 20px)', margin: '10px auto 0', maxHeight: '220px', borderRadius: '14px', overflow: 'hidden', background: '#F9FAFB', border: '1px solid rgba(0, 0, 0, 0.04)' }}>
                         <img
                           src={campaign.image_url}
                           alt=""

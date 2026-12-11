@@ -23,12 +23,18 @@ export default function AdminApp() {
   const [appBanners, setAppBanners] = useState([]);
   const [catalogProducts, setCatalogProducts] = useState([]);
   const [bannerInterval, setBannerInterval] = useState(4);
+  const [editingBannerId, setEditingBannerId] = useState(null);
+  const bannerFormRef = useRef(null);
+  const bannerImageFileRef = useRef(null);
   const [newBanner, setNewBanner] = useState({
     title: '',
     tag: 'PROMO APP',
     image_url: '',
     cta_link: '',
+    body: '',
     is_active: true,
+    priority: 0,
+    popup_style: '',
     display_order: 1
   });
   const [creatingBanner, setCreatingBanner] = useState(false);
@@ -289,7 +295,62 @@ export default function AdminApp() {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  // Gestión de Banners de la APP
+  // Gestión de Banners de la APP (Crear y Editar)
+  const resetBannerForm = () => {
+    setEditingBannerId(null);
+    setNewBanner({
+      title: '',
+      tag: 'PROMO APP',
+      image_url: '',
+      cta_link: '',
+      body: '',
+      is_active: true,
+      priority: 0,
+      popup_style: '',
+      display_order: 1
+    });
+  };
+
+  const handleStartEditBanner = (banner) => {
+    setEditingBannerId(banner.id);
+    setNewBanner({
+      title: banner.title || '',
+      tag: banner.tag || banner.cta_label || 'PROMO APP',
+      image_url: banner.image_url || '',
+      cta_link: banner.cta_link || banner.cta_url || '',
+      body: banner.body || '',
+      is_active: banner.is_active !== false,
+      priority: Number(banner.priority) || 0,
+      popup_style: banner.popup_style || `app_banner_interval_${bannerInterval}`,
+      display_order: 1
+    });
+    setTimeout(() => {
+      bannerFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  };
+
+  const handleBannerImageFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      setStatusMessage({ text: 'La imagen del banner no debe superar los 4 MB', type: 'error' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setNewBanner((prev) => ({ ...prev, image_url: String(reader.result || '') }));
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const normalizeBannerLink = (raw) => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('/') || /^https:\/\//i.test(trimmed)) return trimmed;
+    return `/${trimmed}`;
+  };
+
   const handleCreateAppBanner = async (e) => {
     e.preventDefault();
     if (!newBanner.title || !newBanner.image_url) {
@@ -298,36 +359,56 @@ export default function AdminApp() {
     }
     setCreatingBanner(true);
     const token = sessionStorage.getItem('distrito_admin_token');
+    const safeCtaLink = normalizeBannerLink(newBanner.cta_link);
     try {
-      const res = await fetch(`${API_URL}/admin/app-banners`, {
-        method: 'POST',
+      const isEditing = editingBannerId !== null;
+      const endpoint = isEditing
+        ? `${API_URL}/admin/announcements/${editingBannerId}`
+        : `${API_URL}/admin/app-banners`;
+      const method = isEditing ? 'PUT' : 'POST';
+      const payload = isEditing
+        ? {
+            title: newBanner.title.trim(),
+            body: newBanner.body || '',
+            image_url: newBanner.image_url,
+            cta_label: (newBanner.tag || 'PROMO APP').trim(),
+            cta_url: safeCtaLink,
+            campaign_type: 'banner',
+            popup_style: newBanner.popup_style && newBanner.popup_style.startsWith('app_banner')
+              ? newBanner.popup_style
+              : `app_banner_interval_${bannerInterval}`,
+            audience: 'all',
+            priority: Number(newBanner.priority) || 0,
+            is_active: Boolean(newBanner.is_active),
+          }
+        : {
+            ...newBanner,
+            cta_link: safeCtaLink,
+            slide_interval: bannerInterval,
+          };
+
+      const res = await fetch(endpoint, {
+        method,
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({
-          ...newBanner,
-          slide_interval: bannerInterval
-        })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (data.status === 'ok') {
-        setStatusMessage({ text: '¡Banner de la APP creado exitosamente!', type: 'success' });
-        setNewBanner({
-          title: '',
-          tag: 'PROMO APP',
-          image_url: '',
-          cta_link: '',
-          is_active: true,
-          display_order: 1
+        setStatusMessage({
+          text: isEditing ? '¡Banner actualizado exitosamente!' : '¡Banner de la APP creado exitosamente!',
+          type: 'success'
         });
+        resetBannerForm();
         const resB = await fetch(`${API_URL}/admin/app-banners`, {
           headers: { 'Authorization': `Bearer ${token}` }
         });
         const dataB = await resB.json();
         if (dataB.status === 'ok') setAppBanners(dataB.banners || []);
       } else {
-        setStatusMessage({ text: data.error || 'Error al crear banner', type: 'error' });
+        setStatusMessage({ text: data.error || 'Error al guardar el banner', type: 'error' });
       }
     } catch (err) {
       setStatusMessage({ text: `Error: ${err.message}`, type: 'error' });
@@ -1680,16 +1761,37 @@ export default function AdminApp() {
                 </div>
               </div>
 
-              {/* Formulario Crear Nuevo Banner de la APP */}
-              <form onSubmit={handleCreateAppBanner} style={{
-                border: '1px solid var(--ds-border)',
-                borderRadius: '14px',
-                padding: '20px',
-                marginBottom: '28px',
-                backgroundColor: 'rgba(37, 99, 235, 0.03)'
-              }}>
-                <div style={{ fontWeight: 700, fontSize: '15px', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Plus size={18} color="#2563EB" /> Agregar Nuevo Banner Promocional a la APP
+              {/* Formulario Crear o Editar Banner de la APP */}
+              <form
+                ref={bannerFormRef}
+                onSubmit={handleCreateAppBanner}
+                style={{
+                  border: editingBannerId ? '2px solid #F59E0B' : '1px solid var(--ds-border)',
+                  borderRadius: '14px',
+                  padding: '20px',
+                  marginBottom: '28px',
+                  backgroundColor: editingBannerId ? 'rgba(245, 158, 11, 0.06)' : 'rgba(37, 99, 235, 0.03)'
+                }}
+              >
+                <div style={{ fontWeight: 700, fontSize: '15px', marginBottom: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    {editingBannerId ? <Edit2 size={18} color="#D97706" /> : <Plus size={18} color="#2563EB" />}
+                    <span>
+                      {editingBannerId
+                        ? `Editando Banner Promocional #${editingBannerId}`
+                        : 'Agregar Nuevo Banner Promocional a la APP'}
+                    </span>
+                  </div>
+                  {editingBannerId && (
+                    <button
+                      type="button"
+                      onClick={resetBannerForm}
+                      className="ds-btn ds-btn-sm"
+                      style={{ border: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-card)', fontWeight: 700 }}
+                    >
+                      Cancelar edición
+                    </button>
+                  )}
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
@@ -1717,15 +1819,33 @@ export default function AdminApp() {
                   </div>
 
                   <div className="ds-form-group">
-                    <label className="ds-label">URL de Imagen del Banner *</label>
-                    <input
-                      type="url"
-                      className="ds-input"
-                      placeholder="https://... imagen banner"
-                      value={newBanner.image_url}
-                      onChange={(e) => setNewBanner(prev => ({ ...prev, image_url: e.target.value }))}
-                      required
-                    />
+                    <label className="ds-label">Imagen del Banner (URL o Archivo) *</label>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <input
+                        type="text"
+                        className="ds-input"
+                        placeholder="https://... o sube una imagen"
+                        value={newBanner.image_url}
+                        onChange={(e) => setNewBanner(prev => ({ ...prev, image_url: e.target.value }))}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => bannerImageFileRef.current?.click()}
+                        className="ds-btn ds-btn-sm"
+                        style={{ flexShrink: 0, border: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-card)', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                        title="Subir imagen desde tu computador"
+                      >
+                        <Upload size={15} /> Subir
+                      </button>
+                      <input
+                        ref={bannerImageFileRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleBannerImageFileUpload}
+                        style={{ display: 'none' }}
+                      />
+                    </div>
                   </div>
 
                   <div className="ds-form-group">
@@ -1745,14 +1865,40 @@ export default function AdminApp() {
                   </div>
                 </div>
 
+                {newBanner.image_url && (
+                  <div style={{ marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <img
+                      src={newBanner.image_url}
+                      alt="Vista previa"
+                      style={{ width: '110px', height: '62px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--ds-border)' }}
+                    />
+                    <span style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>
+                      Vista previa de la imagen del banner
+                    </span>
+                  </div>
+                )}
+
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                  {editingBannerId && (
+                    <button
+                      type="button"
+                      onClick={resetBannerForm}
+                      className="ds-btn"
+                      style={{ border: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-card)' }}
+                    >
+                      Cancelar
+                    </button>
+                  )}
                   <button
                     type="submit"
                     disabled={creatingBanner}
                     className="ds-btn ds-btn-primary"
                     style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
                   >
-                    <Plus size={16} /> {creatingBanner ? 'Guardando...' : 'Agregar Banner'}
+                    {editingBannerId ? <Save size={16} /> : <Plus size={16} />}
+                    {creatingBanner
+                      ? 'Guardando...'
+                      : (editingBannerId ? 'Guardar Cambios del Banner' : 'Agregar Banner')}
                   </button>
                 </div>
               </form>
@@ -1780,7 +1926,7 @@ export default function AdminApp() {
                       <div
                         key={banner.id}
                         style={{
-                          border: '1px solid var(--ds-border)',
+                          border: editingBannerId === banner.id ? '2px solid #F59E0B' : '1px solid var(--ds-border)',
                           borderRadius: '14px',
                           overflow: 'hidden',
                           backgroundColor: 'var(--ds-bg-card)',
@@ -1851,15 +1997,38 @@ export default function AdminApp() {
                               </span>
                             </label>
 
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteBanner(banner.id)}
-                              className="ds-btn ds-btn-sm"
-                              style={{ color: '#EF4444', backgroundColor: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 8px' }}
-                              title="Eliminar banner"
-                            >
-                              <Trash2 size={16} />
-                            </button>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditBanner(banner)}
+                                className="ds-btn ds-btn-sm"
+                                style={{
+                                  color: '#2563EB',
+                                  backgroundColor: 'rgba(37, 99, 235, 0.08)',
+                                  border: '1px solid rgba(37, 99, 235, 0.22)',
+                                  cursor: 'pointer',
+                                  padding: '4px 10px',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  fontWeight: 700,
+                                  fontSize: '12px'
+                                }}
+                                title="Editar banner"
+                              >
+                                <Edit2 size={14} /> Editar
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBanner(banner.id)}
+                                className="ds-btn ds-btn-sm"
+                                style={{ color: '#EF4444', backgroundColor: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 8px' }}
+                                title="Eliminar banner"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </div>
