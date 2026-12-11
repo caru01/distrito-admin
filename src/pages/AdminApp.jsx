@@ -21,6 +21,7 @@ export default function AdminApp() {
 
   // App Banners state
   const [appBanners, setAppBanners] = useState([]);
+  const [catalogProducts, setCatalogProducts] = useState([]);
   const [bannerInterval, setBannerInterval] = useState(4);
   const [newBanner, setNewBanner] = useState({
     title: '',
@@ -158,6 +159,17 @@ export default function AdminApp() {
           setBannerInterval(dataBanners.interval);
         }
       }
+
+      // Cargar productos activos para vincular un banner directo a "Agregar al carrito"
+      try {
+        const resInit = await fetch(`${API_URL}/init`);
+        const dataInit = await resInit.json();
+        if (dataInit.status === 'ok' && Array.isArray(dataInit.products)) {
+          setCatalogProducts(
+            dataInit.products.filter((p) => String(p.status || 'Activo').toLowerCase() !== 'inactivo')
+          );
+        }
+      } catch (_) {}
 
       // Cargar Ventana de Anuncio Inicial (Splash Ad) de la APP
       try {
@@ -321,6 +333,41 @@ export default function AdminApp() {
       setStatusMessage({ text: `Error: ${err.message}`, type: 'error' });
     } finally {
       setCreatingBanner(false);
+    }
+  };
+
+  const handleLinkBannerProduct = async (banner, productId) => {
+    const token = sessionStorage.getItem('distrito_admin_token');
+    const nextUrl = productId ? `/producto/${productId}` : '';
+    try {
+      const res = await fetch(`${API_URL}/admin/announcements/${banner.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          title: banner.title || '',
+          body: banner.body || '',
+          image_url: banner.image_url || '',
+          cta_label: banner.tag || banner.cta_label || 'PROMO APP',
+          cta_url: nextUrl,
+          campaign_type: 'banner',
+          popup_style: banner.popup_style || `app_banner_interval_${bannerInterval}`,
+          audience: 'all',
+          priority: Number(banner.priority) || 0,
+          is_active: Boolean(banner.is_active),
+        })
+      });
+      const data = await res.json();
+      if (data.status === 'ok') {
+        setAppBanners((prev) => prev.map((b) => (b.id === banner.id ? { ...b, cta_link: nextUrl, cta_url: nextUrl } : b)));
+        setStatusMessage({ text: 'Producto vinculado al banner exitosamente.', type: 'success' });
+      } else {
+        setStatusMessage({ text: data.error || 'No se pudo actualizar el producto del banner', type: 'error' });
+      }
+    } catch (err) {
+      setStatusMessage({ text: `Error: ${err.message}`, type: 'error' });
     }
   };
 
@@ -1682,14 +1729,19 @@ export default function AdminApp() {
                   </div>
 
                   <div className="ds-form-group">
-                    <label className="ds-label">Enlace / Categoría Destino</label>
-                    <input
-                      type="text"
+                    <label className="ds-label">Producto al hacer clic (Agregar al carrito)</label>
+                    <select
                       className="ds-input"
-                      placeholder="Ej: Combo Buger"
                       value={newBanner.cta_link}
                       onChange={(e) => setNewBanner(prev => ({ ...prev, cta_link: e.target.value }))}
-                    />
+                    >
+                      <option value="">-- Detectar automáticamente por título --</option>
+                      {catalogProducts.map((prod) => (
+                        <option key={prod.id} value={`/producto/${prod.id}`}>
+                          {prod.title} ({prod.category}) — ${Number(prod.price || 0).toLocaleString('es-CO')}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
@@ -1763,12 +1815,29 @@ export default function AdminApp() {
                         </div>
 
                         <div style={{ padding: '12px 14px' }}>
-                          <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '4px' }}>{banner.title}</div>
-                          {banner.cta_link && (
-                            <div style={{ fontSize: '11px', color: 'var(--ds-text-secondary)', marginBottom: '8px' }}>
-                              Destino: {banner.cta_link}
-                            </div>
-                          )}
+                          <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '6px' }}>{banner.title}</div>
+                          <div style={{ marginBottom: '10px' }}>
+                            <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: 'var(--ds-text-secondary)', marginBottom: '4px' }}>
+                              Producto al darle clic:
+                            </label>
+                            <select
+                              className="ds-input"
+                              style={{ fontSize: '12px', padding: '6px 8px' }}
+                              value={
+                                String(banner.cta_link || banner.cta_url || '').startsWith('/producto/')
+                                  ? String(banner.cta_link || banner.cta_url).replace(/^\/producto\//, '')
+                                  : ''
+                              }
+                              onChange={(e) => handleLinkBannerProduct(banner, e.target.value)}
+                            >
+                              <option value="">Automático ({banner.cta_link || 'según título'})</option>
+                              {catalogProducts.map((prod) => (
+                                <option key={prod.id} value={prod.id}>
+                                  {prod.title} — ${Number(prod.price || 0).toLocaleString('es-CO')}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '10px' }}>
                             <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}>
