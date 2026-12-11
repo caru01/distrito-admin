@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { API_URL } from '../config/api';
+import { authFetch, readApiJson } from '../utils/http';
+import { optimizeImageFile } from '../utils/imageOptimizer';
 import {
   Smartphone, Save, RefreshCw, AlertCircle, CheckCircle, Upload, Eye,
   Sliders, Palette, ShoppingBag, Download, QrCode, ExternalLink, Sparkles,
   Phone, ShieldCheck, ShieldAlert, Store, Clock, DollarSign, Wallet, Banknote,
   RotateCcw, Megaphone, Check, Copy, Flame, Bell, Trash2, Plus, Send, ChevronRight, Image as ImageIcon,
-  Ticket, Tag, Edit2, Film, ChefHat
+  Ticket, Tag, Edit2, Film, ChefHat, X
 } from 'lucide-react';
 import AdminStoriesPanel from '../components/AdminStoriesPanel.jsx';
 import AdminModoChefPanel from '../components/AdminModoChefPanel.jsx';
@@ -38,6 +40,7 @@ export default function AdminApp() {
     display_order: 1
   });
   const [creatingBanner, setCreatingBanner] = useState(false);
+  const [bannerNotice, setBannerNotice] = useState({ text: '', type: '' });
 
   // Splash Ad state (Ventana de Anuncio Inicial para Android e iOS)
   const [splashAd, setSplashAd] = useState({
@@ -126,13 +129,10 @@ export default function AdminApp() {
 
   const fetchData = async () => {
     setLoading(true);
-    const token = sessionStorage.getItem('distrito_admin_token');
     try {
       // Configuración general y de la app
-      const resSettings = await fetch(`${API_URL}/admin/settings`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const dataSettings = await resSettings.json();
+      const resSettings = await authFetch(`${API_URL}/admin/settings`);
+      const dataSettings = await readApiJson(resSettings);
       if (dataSettings.status === 'ok') {
         setSettings(prev => ({
           ...prev,
@@ -146,19 +146,15 @@ export default function AdminApp() {
       }
 
       // Métricas de uso de la App
-      const resMetrics = await fetch(`${API_URL}/admin/app/metrics`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const dataMetrics = await resMetrics.json();
+      const resMetrics = await authFetch(`${API_URL}/admin/app/metrics`);
+      const dataMetrics = await readApiJson(resMetrics);
       if (dataMetrics.status === 'ok' && dataMetrics.metrics) {
         setMetrics(dataMetrics.metrics);
       }
 
       // Cargar Banners específicos de la APP
-      const resBanners = await fetch(`${API_URL}/admin/app-banners`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const dataBanners = await resBanners.json();
+      const resBanners = await authFetch(`${API_URL}/admin/app-banners`);
+      const dataBanners = await readApiJson(resBanners);
       if (dataBanners.status === 'ok') {
         setAppBanners(dataBanners.banners || []);
         if (dataBanners.interval) {
@@ -179,10 +175,8 @@ export default function AdminApp() {
 
       // Cargar Ventana de Anuncio Inicial (Splash Ad) de la APP
       try {
-        const resSplash = await fetch(`${API_URL}/admin/app-splash-ad`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        const dataSplash = await resSplash.json();
+        const resSplash = await authFetch(`${API_URL}/admin/app-splash-ad`);
+        const dataSplash = await readApiJson(resSplash);
         if (dataSplash.status === 'ok' && dataSplash.splashAd) {
           setSplashAd({
             id: dataSplash.splashAd.id,
@@ -196,10 +190,8 @@ export default function AdminApp() {
       } catch (_) {}
 
       // Cargar conteo de suscriptores Push
-      const resPush = await fetch(`${API_URL}/admin/push/subscriptions/count`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const dataPush = await resPush.json();
+      const resPush = await authFetch(`${API_URL}/admin/push/subscriptions/count`);
+      const dataPush = await readApiJson(resPush);
       if (dataPush.status === 'ok') {
         setPushStats(dataPush);
       }
@@ -208,7 +200,7 @@ export default function AdminApp() {
       fetchCoupons();
     } catch (err) {
       console.error('Error cargando configuración de la app:', err);
-      setStatusMessage({ text: 'Error al conectar con el servidor', type: 'error' });
+      setStatusMessage({ text: err.message || 'Error al conectar con el servidor', type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -218,19 +210,22 @@ export default function AdminApp() {
     setSettings(prev => ({ ...prev, [field]: value }));
   };
 
-  const handleLogoUpload = (e) => {
+  const handleLogoUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setStatusMessage({ text: 'El logo no debe superar los 2 MB', type: 'error' });
+    if (file.size > 8 * 1024 * 1024) {
+      setStatusMessage({ text: 'El logo no debe superar los 8 MB', type: 'error' });
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      handleChange('app_logo', reader.result);
-      setStatusMessage({ text: 'Logo cargado temporalmente. Haz clic en Guardar para aplicar.', type: 'info' });
-    };
-    reader.readAsDataURL(file);
+    try {
+      const optimized = await optimizeImageFile(file, { maxWidth: 600, maxHeight: 600, quality: 0.85 });
+      handleChange('app_logo', optimized);
+      setStatusMessage({ text: 'Logo optimizado y cargado. Haz clic en Guardar Cambios para aplicar.', type: 'info' });
+    } catch (err) {
+      setStatusMessage({ text: err.message || 'No se pudo procesar el logo.', type: 'error' });
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleResetColors = () => {
@@ -248,9 +243,14 @@ export default function AdminApp() {
     if (e) e.preventDefault();
     setSaving(true);
     setStatusMessage({ text: '', type: '' });
-    const token = sessionStorage.getItem('distrito_admin_token');
 
     try {
+      // Si el usuario tiene un banner en edición o con imagen cargada en el formulario de banners, guardarlo también
+      let bannerSavedToo = false;
+      if (editingBannerId !== null || String(newBanner.image_url || '').trim()) {
+        bannerSavedToo = await saveAppBannerData({ silentIfEmpty: true });
+      }
+
       const payload = { ...settings };
       delete payload.id;
       delete payload.updated_at;
@@ -263,18 +263,20 @@ export default function AdminApp() {
         payload.app_delivery_cost = null;
       }
 
-      const res = await fetch(`${API_URL}/admin/settings`, {
+      const res = await authFetch(`${API_URL}/admin/settings`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
-      if (data.status === 'ok') {
-        setStatusMessage({ text: '¡Configuración de la APP guardada exitosamente!', type: 'success' });
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
+        const msg = bannerSavedToo
+          ? '¡Banner promocional y configuración de la APP guardados exitosamente!'
+          : '¡Configuración de la APP guardada exitosamente!';
+        setStatusMessage({ text: msg, type: 'success' });
         if (data.settings) {
           setSettings(prev => ({ ...prev, ...data.settings }));
         }
@@ -282,7 +284,7 @@ export default function AdminApp() {
         setStatusMessage({ text: data.error || 'Error al guardar la configuración', type: 'error' });
       }
     } catch (err) {
-      setStatusMessage({ text: `Error de conexión: ${err.message}`, type: 'error' });
+      setStatusMessage({ text: `Error: ${err.message}`, type: 'error' });
     } finally {
       setSaving(false);
     }
@@ -313,6 +315,10 @@ export default function AdminApp() {
 
   const handleStartEditBanner = (banner) => {
     setEditingBannerId(banner.id);
+    setBannerNotice({
+      text: `Editando el banner "${banner.title || `#${banner.id}`}". Modifica los campos y pulsa "Guardar Cambios del Banner".`,
+      type: 'info'
+    });
     setNewBanner({
       title: banner.title || '',
       tag: banner.tag || banner.cta_label || 'PROMO APP',
@@ -329,19 +335,37 @@ export default function AdminApp() {
     }, 60);
   };
 
-  const handleBannerImageFileUpload = (e) => {
+  const handleBannerImageFileUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      setStatusMessage({ text: 'La imagen del banner no debe superar los 4 MB', type: 'error' });
+    if (file.size > 12 * 1024 * 1024) {
+      const msg = 'La imagen del banner no debe superar los 12 MB';
+      setBannerNotice({ text: msg, type: 'error' });
+      setStatusMessage({ text: msg, type: 'error' });
+      e.target.value = '';
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setNewBanner((prev) => ({ ...prev, image_url: String(reader.result || '') }));
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    try {
+      setBannerNotice({ text: 'Optimizando imagen del banner...', type: 'info' });
+      const optimizedDataUrl = await optimizeImageFile(file, {
+        maxWidth: 1280,
+        maxHeight: 800,
+        quality: 0.82,
+      });
+      setNewBanner((prev) => ({ ...prev, image_url: String(optimizedDataUrl || '') }));
+      setBannerNotice({
+        text: editingBannerId
+          ? 'Nueva imagen lista. Pulsa "Guardar Cambios del Banner" para aplicar.'
+          : 'Imagen cargada y optimizada. Pulsa "Agregar Banner" para publicar.',
+        type: 'info'
+      });
+    } catch (err) {
+      const msg = err.message || 'No se pudo procesar la imagen seleccionada.';
+      setBannerNotice({ text: msg, type: 'error' });
+      setStatusMessage({ text: msg, type: 'error' });
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const normalizeBannerLink = (raw) => {
@@ -351,15 +375,27 @@ export default function AdminApp() {
     return `/${trimmed}`;
   };
 
-  const handleCreateAppBanner = async (e) => {
-    e.preventDefault();
-    if (!newBanner.title || !newBanner.image_url) {
-      setStatusMessage({ text: 'Por favor ingresa título e imagen del banner', type: 'error' });
-      return;
+  const saveAppBannerData = async ({ silentIfEmpty = false } = {}) => {
+    const cleanImage = String(newBanner.image_url || '').trim();
+    const cleanTitle = String(newBanner.title || '').trim();
+
+    if (!cleanImage) {
+      if (silentIfEmpty) return false;
+      const msg = 'Por favor sube una imagen o pega la URL de la imagen del banner.';
+      setBannerNotice({ text: msg, type: 'error' });
+      setStatusMessage({ text: msg, type: 'error' });
+      return false;
     }
+
     setCreatingBanner(true);
-    const token = sessionStorage.getItem('distrito_admin_token');
+    setBannerNotice({ text: '', type: '' });
     const safeCtaLink = normalizeBannerLink(newBanner.cta_link);
+    const matchedProduct = safeCtaLink.startsWith('/producto/')
+      ? catalogProducts.find((p) => String(p.id) === safeCtaLink.replace(/^\/producto\//, ''))
+      : null;
+    const effectiveTitle = cleanTitle || matchedProduct?.title || 'Promo Especial Distric House';
+    const effectiveTag = String(newBanner.tag || 'PROMO APP').trim().slice(0, 80) || 'PROMO APP';
+
     try {
       const isEditing = editingBannerId !== null;
       const endpoint = isEditing
@@ -368,121 +404,144 @@ export default function AdminApp() {
       const method = isEditing ? 'PUT' : 'POST';
       const payload = isEditing
         ? {
-            title: newBanner.title.trim(),
+            title: effectiveTitle,
             body: newBanner.body || '',
-            image_url: newBanner.image_url,
-            cta_label: (newBanner.tag || 'PROMO APP').trim(),
+            image_url: cleanImage,
+            cta_label: effectiveTag,
             cta_url: safeCtaLink,
             campaign_type: 'banner',
             popup_style: newBanner.popup_style && newBanner.popup_style.startsWith('app_banner')
               ? newBanner.popup_style
               : `app_banner_interval_${bannerInterval}`,
             audience: 'all',
-            priority: Number(newBanner.priority) || 0,
+            priority: Math.max(0, Math.min(100, Number(newBanner.priority) || 0)),
             is_active: Boolean(newBanner.is_active),
           }
         : {
             ...newBanner,
+            title: effectiveTitle,
+            tag: effectiveTag,
+            cta_label: effectiveTag,
+            image_url: cleanImage,
             cta_link: safeCtaLink,
+            cta_url: safeCtaLink,
+            priority: Math.max(0, Math.min(100, Number(newBanner.priority) || 0)),
             slide_interval: bannerInterval,
           };
 
-      const res = await fetch(endpoint, {
+      const res = await authFetch(endpoint, {
         method,
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
-        setStatusMessage({
-          text: isEditing ? '¡Banner actualizado exitosamente!' : '¡Banner de la APP creado exitosamente!',
-          type: 'success'
-        });
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
+        const okMsg = isEditing
+          ? '¡Cambios del banner guardados exitosamente!'
+          : '¡Nuevo banner promocional agregado exitosamente!';
+        setBannerNotice({ text: okMsg, type: 'success' });
+        setStatusMessage({ text: okMsg, type: 'success' });
         resetBannerForm();
-        const resB = await fetch(`${API_URL}/admin/app-banners`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        const dataB = await resB.json();
+        const resB = await authFetch(`${API_URL}/admin/app-banners`);
+        const dataB = await readApiJson(resB);
         if (dataB.status === 'ok') setAppBanners(dataB.banners || []);
-      } else {
-        setStatusMessage({ text: data.error || 'Error al guardar el banner', type: 'error' });
+        return true;
       }
+      const errMsg = data.error || 'Error al guardar el banner';
+      setBannerNotice({ text: errMsg, type: 'error' });
+      setStatusMessage({ text: errMsg, type: 'error' });
+      return false;
     } catch (err) {
-      setStatusMessage({ text: `Error: ${err.message}`, type: 'error' });
+      const errMsg = `No se pudo guardar el banner: ${err.message}`;
+      setBannerNotice({ text: errMsg, type: 'error' });
+      setStatusMessage({ text: errMsg, type: 'error' });
+      return false;
     } finally {
       setCreatingBanner(false);
     }
   };
 
+  const handleCreateAppBanner = async (e) => {
+    if (e) e.preventDefault();
+    await saveAppBannerData();
+  };
+
   const handleLinkBannerProduct = async (banner, productId) => {
-    const token = sessionStorage.getItem('distrito_admin_token');
     const nextUrl = productId ? `/producto/${productId}` : '';
     try {
-      const res = await fetch(`${API_URL}/admin/announcements/${banner.id}`, {
+      const res = await authFetch(`${API_URL}/admin/announcements/${banner.id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
-          title: banner.title || '',
+          title: banner.title || 'Promo Especial Distric House',
           body: banner.body || '',
           image_url: banner.image_url || '',
-          cta_label: banner.tag || banner.cta_label || 'PROMO APP',
+          cta_label: (banner.tag || banner.cta_label || 'PROMO APP').slice(0, 80),
           cta_url: nextUrl,
           campaign_type: 'banner',
           popup_style: banner.popup_style || `app_banner_interval_${bannerInterval}`,
           audience: 'all',
-          priority: Number(banner.priority) || 0,
+          priority: Math.max(0, Math.min(100, Number(banner.priority) || 0)),
           is_active: Boolean(banner.is_active),
         })
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
         setAppBanners((prev) => prev.map((b) => (b.id === banner.id ? { ...b, cta_link: nextUrl, cta_url: nextUrl } : b)));
-        setStatusMessage({ text: 'Producto vinculado al banner exitosamente.', type: 'success' });
+        const okMsg = 'Producto vinculado al banner exitosamente.';
+        setBannerNotice({ text: okMsg, type: 'success' });
+        setStatusMessage({ text: okMsg, type: 'success' });
       } else {
-        setStatusMessage({ text: data.error || 'No se pudo actualizar el producto del banner', type: 'error' });
+        const errMsg = data.error || 'No se pudo actualizar el producto del banner';
+        setBannerNotice({ text: errMsg, type: 'error' });
+        setStatusMessage({ text: errMsg, type: 'error' });
       }
     } catch (err) {
-      setStatusMessage({ text: `Error: ${err.message}`, type: 'error' });
+      const errMsg = `Error: ${err.message}`;
+      setBannerNotice({ text: errMsg, type: 'error' });
+      setStatusMessage({ text: errMsg, type: 'error' });
     }
   };
 
   const handleToggleBanner = async (id) => {
-    const token = sessionStorage.getItem('distrito_admin_token');
     try {
-      const res = await fetch(`${API_URL}/admin/announcements/${id}/toggle`, {
+      const res = await authFetch(`${API_URL}/admin/announcements/${id}/toggle`, {
         method: 'PATCH',
-        headers: { 'Authorization': `Bearer ${token}` }
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
         setAppBanners(prev => prev.map(b => b.id === id ? { ...b, is_active: data.announcement.is_active } : b));
+        setBannerNotice({
+          text: data.announcement.is_active ? 'Banner activado.' : 'Banner desactivado.',
+          type: 'success'
+        });
       }
     } catch (err) {
       console.error('Error toggling banner:', err);
+      setBannerNotice({ text: `Error al cambiar estado: ${err.message}`, type: 'error' });
     }
   };
 
   const handleDeleteBanner = async (id) => {
     if (!window.confirm('¿Seguro que deseas eliminar este banner de la APP?')) return;
-    const token = sessionStorage.getItem('distrito_admin_token');
     try {
-      const res = await fetch(`${API_URL}/admin/announcements/${id}`, {
+      const res = await authFetch(`${API_URL}/admin/announcements/${id}`, {
         method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
+        if (editingBannerId === id) resetBannerForm();
         setAppBanners(prev => prev.filter(b => b.id !== id));
+        setBannerNotice({ text: 'Banner eliminado de la APP.', type: 'info' });
         setStatusMessage({ text: 'Banner eliminado de la APP.', type: 'info' });
       }
     } catch (err) {
       console.error('Error deleting banner:', err);
+      setBannerNotice({ text: `Error al eliminar: ${err.message}`, type: 'error' });
     }
   };
 
@@ -490,18 +549,16 @@ export default function AdminApp() {
     if (e) e.preventDefault();
     setSavingSplashAd(true);
     setStatusMessage({ text: '', type: '' });
-    const token = sessionStorage.getItem('distrito_admin_token');
     try {
-      const res = await fetch(`${API_URL}/admin/app-splash-ad`, {
+      const res = await authFetch(`${API_URL}/admin/app-splash-ad`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(splashAd)
       });
-      const data = await res.json();
-      if (data.status === 'ok' && data.splashAd) {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok' && data.splashAd) {
         setSplashAd(prev => ({
           ...prev,
           id: data.splashAd.id,
@@ -515,25 +572,29 @@ export default function AdminApp() {
       }
     } catch (err) {
       console.error(err);
-      setStatusMessage({ text: 'Error de conexión al guardar el anuncio de inicio', type: 'error' });
+      setStatusMessage({ text: err.message || 'Error de conexión al guardar el anuncio de inicio', type: 'error' });
     } finally {
       setSavingSplashAd(false);
     }
   };
 
-  const handleSplashImageUpload = (e) => {
+  const handleSplashImageUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setStatusMessage({ text: 'La imagen del anuncio no debe superar 5 MB', type: 'error' });
+    if (file.size > 12 * 1024 * 1024) {
+      setStatusMessage({ text: 'La imagen del anuncio no debe superar 12 MB', type: 'error' });
+      e.target.value = '';
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setSplashAd(prev => ({ ...prev, image_url: reader.result }));
-      setStatusMessage({ text: 'Imagen de anuncio cargada en vista previa. Recuerda hacer clic en "Guardar Ventana de Anuncio".', type: 'info' });
-    };
-    reader.readAsDataURL(file);
+    try {
+      const optimized = await optimizeImageFile(file, { maxWidth: 1080, maxHeight: 1600, quality: 0.82 });
+      setSplashAd(prev => ({ ...prev, image_url: optimized }));
+      setStatusMessage({ text: 'Imagen de anuncio optimizada y cargada. Recuerda hacer clic en "Guardar Ventana de Anuncio".', type: 'info' });
+    } catch (err) {
+      setStatusMessage({ text: err.message || 'No se pudo procesar la imagen.', type: 'error' });
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleSendPush = async (e) => {
@@ -543,18 +604,16 @@ export default function AdminApp() {
       return;
     }
     setSendingPush(true);
-    const token = sessionStorage.getItem('distrito_admin_token');
     try {
-      const res = await fetch(`${API_URL}/admin/push/send`, {
+      const res = await authFetch(`${API_URL}/admin/push/send`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(pushForm)
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
         setStatusMessage({ text: `¡Notificación enviada con éxito a ${data.sent || 0} dispositivos!`, type: 'success' });
         setPushForm({ title: '', message: '', url: '/' });
       } else {
@@ -571,11 +630,8 @@ export default function AdminApp() {
   const fetchCoupons = async () => {
     try {
       setLoadingCoupons(true);
-      const token = sessionStorage.getItem('distrito_admin_token') || localStorage.getItem('token');
-      const res = await fetch(`${API_URL}/admin/coupons`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
+      const res = await authFetch(`${API_URL}/admin/coupons`);
+      const data = await readApiJson(res);
       if (data.status === 'ok') {
         setCoupons(data.coupons || []);
       }
@@ -625,23 +681,21 @@ export default function AdminApp() {
       return;
     }
     setSavingCoupon(true);
-    const token = sessionStorage.getItem('distrito_admin_token') || localStorage.getItem('token');
     try {
       const url = editingCoupon 
         ? `${API_URL}/admin/coupons/${editingCoupon.id}` 
         : `${API_URL}/admin/coupons`;
       const method = editingCoupon ? 'PUT' : 'POST';
 
-      const res = await fetch(url, {
+      const res = await authFetch(url, {
         method,
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(couponForm)
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
         setCouponModalOpen(false);
         fetchCoupons();
         setStatusMessage({ 
@@ -653,21 +707,19 @@ export default function AdminApp() {
       }
     } catch (err) {
       console.error('Error guardando cupón:', err);
-      setStatusMessage({ text: 'Error de red al guardar el cupón', type: 'error' });
+      setStatusMessage({ text: err.message || 'Error de red al guardar el cupón', type: 'error' });
     } finally {
       setSavingCoupon(false);
     }
   };
 
   const handleToggleCoupon = async (id) => {
-    const token = sessionStorage.getItem('distrito_admin_token') || localStorage.getItem('token');
     try {
-      const res = await fetch(`${API_URL}/admin/coupons/${id}/toggle`, {
+      const res = await authFetch(`${API_URL}/admin/coupons/${id}/toggle`, {
         method: 'PATCH',
-        headers: { 'Authorization': `Bearer ${token}` }
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
         setCoupons(prev => prev.map(c => c.id === id ? { ...c, is_active: data.coupon.is_active } : c));
       }
     } catch (err) {
@@ -677,14 +729,12 @@ export default function AdminApp() {
 
   const handleDeleteCoupon = async (id, code) => {
     if (!window.confirm(`¿Seguro que deseas eliminar el cupón "${code}"?`)) return;
-    const token = sessionStorage.getItem('distrito_admin_token') || localStorage.getItem('token');
     try {
-      const res = await fetch(`${API_URL}/admin/coupons/${id}`, {
+      const res = await authFetch(`${API_URL}/admin/coupons/${id}`, {
         method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
       });
-      const data = await res.json();
-      if (data.status === 'ok') {
+      const data = await readApiJson(res);
+      if (res.ok && data.status === 'ok') {
         setCoupons(prev => prev.filter(c => c.id !== id));
         setStatusMessage({ text: `Cupón ${code} eliminado con éxito.`, type: 'info' });
       } else {
@@ -705,7 +755,7 @@ export default function AdminApp() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [settings]);
+  }, [settings, newBanner, editingBannerId]);
 
   if (loading) {
     return (
@@ -1585,8 +1635,12 @@ export default function AdminApp() {
                           type="text"
                           className="ds-input"
                           style={{ marginTop: '4px' }}
-                          placeholder="https://... imagen vertical para el anuncio"
-                          value={splashAd.image_url}
+                          placeholder={
+                            String(splashAd.image_url || '').startsWith('data:image/')
+                              ? '✓ Imagen subida desde tu dispositivo (o pega una URL)'
+                              : 'https://... imagen vertical para el anuncio'
+                          }
+                          value={String(splashAd.image_url || '').startsWith('data:image/') ? '' : splashAd.image_url}
                           onChange={(e) => setSplashAd(prev => ({ ...prev, image_url: e.target.value }))}
                         />
                       </div>
@@ -1796,14 +1850,13 @@ export default function AdminApp() {
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
                   <div className="ds-form-group">
-                    <label className="ds-label">Título del Banner *</label>
+                    <label className="ds-label">Título del Banner (Opcional)</label>
                     <input
                       type="text"
                       className="ds-input"
                       placeholder="Ej: Combos Burger Especiales"
                       value={newBanner.title}
                       onChange={(e) => setNewBanner(prev => ({ ...prev, title: e.target.value }))}
-                      required
                     />
                   </div>
 
@@ -1824,16 +1877,19 @@ export default function AdminApp() {
                       <input
                         type="text"
                         className="ds-input"
-                        placeholder="https://... o sube una imagen"
-                        value={newBanner.image_url}
+                        placeholder={
+                          String(newBanner.image_url || '').startsWith('data:image/')
+                            ? '✓ Imagen subida desde tu dispositivo (o pega una URL)'
+                            : 'https://... o pulsa Subir'
+                        }
+                        value={String(newBanner.image_url || '').startsWith('data:image/') ? '' : newBanner.image_url}
                         onChange={(e) => setNewBanner(prev => ({ ...prev, image_url: e.target.value }))}
-                        required
                       />
                       <button
                         type="button"
                         onClick={() => bannerImageFileRef.current?.click()}
                         className="ds-btn ds-btn-sm"
-                        style={{ flexShrink: 0, border: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-card)', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                        style={{ flexShrink: 0, border: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-card)', display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700 }}
                         title="Subir imagen desde tu computador"
                       >
                         <Upload size={15} /> Subir
@@ -1866,15 +1922,35 @@ export default function AdminApp() {
                 </div>
 
                 {newBanner.image_url && (
-                  <div style={{ marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  <div style={{ marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                     <img
                       src={newBanner.image_url}
                       alt="Vista previa"
-                      style={{ width: '110px', height: '62px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--ds-border)' }}
+                      style={{ width: '120px', height: '68px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--ds-border)' }}
                     />
-                    <span style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>
-                      Vista previa de la imagen del banner
+                    <span style={{ fontSize: '12px', color: 'var(--ds-text-secondary)', fontWeight: 600 }}>
+                      {String(newBanner.image_url).startsWith('data:image/')
+                        ? '✓ Imagen optimizada lista para guardar'
+                        : 'Vista previa de la imagen del banner'}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setNewBanner((prev) => ({ ...prev, image_url: '' }))}
+                      className="ds-btn ds-btn-sm"
+                      style={{ padding: '3px 8px', fontSize: '11px', border: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-card)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                    >
+                      <X size={13} /> Quitar imagen
+                    </button>
+                  </div>
+                )}
+
+                {bannerNotice.text && (
+                  <div
+                    className={`ds-banner ${bannerNotice.type === 'success' ? 'ds-banner-success' : bannerNotice.type === 'error' ? 'ds-banner-danger' : 'ds-banner-info'}`}
+                    style={{ marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 14px', borderRadius: '10px', fontSize: '13px', fontWeight: 600 }}
+                  >
+                    {bannerNotice.type === 'success' ? <CheckCircle size={17} /> : bannerNotice.type === 'error' ? <AlertCircle size={17} /> : <Sparkles size={17} />}
+                    <span>{bannerNotice.text}</span>
                   </div>
                 )}
 
@@ -1882,7 +1958,10 @@ export default function AdminApp() {
                   {editingBannerId && (
                     <button
                       type="button"
-                      onClick={resetBannerForm}
+                      onClick={() => {
+                        resetBannerForm();
+                        setBannerNotice({ text: '', type: '' });
+                      }}
                       className="ds-btn"
                       style={{ border: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-card)' }}
                     >
