@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle, Boxes, CheckCircle, ChevronLeft, ChevronRight, Copy,
-  Eye, Image as ImageIcon, Package, Pencil, Plus, RefreshCw, Search,
-  Star, Trash2, Upload, X, XCircle,
+  Eye, Image as ImageIcon, Package, Pencil, Percent, Plus, RefreshCw, Search,
+  Star, Tag, Trash2, Upload, X, XCircle,
   ChevronUp, ChevronDown, GripVertical, ArrowUpDown
 } from 'lucide-react';
 import { API_URL } from '../config/api';
@@ -11,12 +11,59 @@ import { optimizeImageFile } from '../utils/imageOptimizer';
 import { authFetch } from '../utils/http';
 
 const PAGE_SIZE = 10;
+const QUICK_DISCOUNT_PERCENTS = [5, 10, 15, 20, 25, 30, 50];
 const EMPTY_PRODUCT = {
   id: null, title: '', description: '', price: '', category: '', image: '',
   status: 'Activo', is_featured: false, stock: 0, barcode: '', track_stock: false,
   low_stock_threshold: 5, inventory_unit: 'unidad', inventory_unit_cost: 0,
   adicionales_ids: [], units_count: 1,
+  has_discount: false, original_price: '', discount_type: 'percentage', discount_value: '',
 };
+
+function computeProductDiscountPreview(prod) {
+  const wantDiscount = Boolean(prod?.has_discount);
+  const rawBase = wantDiscount
+    ? (prod?.original_price !== '' && prod?.original_price !== null && prod?.original_price !== undefined ? prod.original_price : prod?.price)
+    : prod?.price;
+  const basePrice = Math.max(0, Math.round(Number(rawBase) || 0));
+  if (!wantDiscount || basePrice <= 0) {
+    return {
+      hasDiscount: false,
+      basePrice,
+      finalPrice: basePrice,
+      savings: 0,
+      percent: 0,
+      isValid: false,
+    };
+  }
+
+  const type = prod?.discount_type || 'percentage';
+  const rawVal = Math.max(0, Number(prod?.discount_value) || 0);
+  let finalPrice = basePrice;
+
+  if (type === 'percentage') {
+    const pct = Math.min(99, Math.max(0, rawVal));
+    finalPrice = Math.max(0, Math.round(basePrice * (1 - pct / 100)));
+  } else if (type === 'amount') {
+    const amt = Math.min(basePrice, Math.round(rawVal));
+    finalPrice = Math.max(0, basePrice - amt);
+  } else if (type === 'fixed_price') {
+    finalPrice = rawVal > 0 ? Math.max(0, Math.round(rawVal)) : basePrice;
+  }
+
+  const savings = Math.max(0, basePrice - finalPrice);
+  const isValid = rawVal > 0 && finalPrice < basePrice;
+  const percent = isValid ? Math.min(99, Math.max(1, Math.round((savings / basePrice) * 100))) : 0;
+
+  return {
+    hasDiscount: isValid,
+    basePrice,
+    finalPrice: isValid ? finalPrice : basePrice,
+    savings: isValid ? savings : 0,
+    percent,
+    isValid,
+  };
+}
 
 function productStockState(product) {
   if (!product.track_stock) return { label: 'Sin control', tone: 'neutral' };
@@ -37,7 +84,7 @@ function ProductImage({ product, size = 'table' }) {
 export default function AdminProductos() {
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
-  const [filters, setFilters] = useState({ search: '', category: '', status: '', featured: '', stock: '', sort: 'custom' });
+  const [filters, setFilters] = useState({ search: '', category: '', status: '', featured: '', discount: '', stock: '', sort: 'custom' });
   const [page, setPage] = useState(1);
   const [currentProduct, setCurrentProduct] = useState(EMPTY_PRODUCT);
   const [previewProduct, setPreviewProduct] = useState(null);
@@ -152,6 +199,9 @@ export default function AdminProductos() {
       if (filters.status && product.status !== filters.status) return false;
       if (filters.featured === 'yes' && !product.is_featured) return false;
       if (filters.featured === 'no' && product.is_featured) return false;
+      const isDiscounted = Boolean(product.has_discount) && Number(product.original_price) > Number(product.price);
+      if (filters.discount === 'yes' && !isDiscounted) return false;
+      if (filters.discount === 'no' && isDiscounted) return false;
       const stock = Number(product.stock || 0);
       const threshold = Number(product.low_stock_threshold || 5);
       if (filters.stock === 'out' && (!product.track_stock || stock > 0)) return false;
@@ -181,24 +231,57 @@ export default function AdminProductos() {
   const stats = useMemo(() => ({
     total: products.length,
     active: products.filter((product) => product.status === 'Activo').length,
+    discounted: products.filter((product) => product.has_discount && Number(product.original_price) > Number(product.price)).length,
     low: products.filter((product) => product.track_stock && Number(product.stock || 0) > 0 && Number(product.stock || 0) <= Number(product.low_stock_threshold || 5)).length,
     out: products.filter((product) => product.track_stock && Number(product.stock || 0) <= 0).length,
   }), [products]);
 
   const openProduct = (product = null, duplicate = false) => {
     if (!product) setCurrentProduct(EMPTY_PRODUCT);
-    else setCurrentProduct({
-      ...EMPTY_PRODUCT,
-      ...product,
-      id: duplicate ? null : product.id,
-      title: duplicate ? `${product.title} (copia)` : product.title,
-      barcode: duplicate ? '' : (product.barcode || ''),
-      adicionales_ids: Array.isArray(product.adicionales_ids) ? product.adicionales_ids : []
-    });
+    else {
+      const hasActiveDiscount = Boolean(product.has_discount) && Number(product.original_price) > Number(product.price);
+      setCurrentProduct({
+        ...EMPTY_PRODUCT,
+        ...product,
+        id: duplicate ? null : product.id,
+        title: duplicate ? `${product.title} (copia)` : product.title,
+        barcode: duplicate ? '' : (product.barcode || ''),
+        adicionales_ids: Array.isArray(product.adicionales_ids) ? product.adicionales_ids : [],
+        has_discount: hasActiveDiscount,
+        original_price: hasActiveDiscount ? Number(product.original_price) : Number(product.price || 0),
+        discount_type: product.discount_type || 'percentage',
+        discount_value: hasActiveDiscount ? Number(product.discount_value || 0) : '',
+      });
+    }
     setIsModalOpen(true);
   };
 
   const updateProduct = (field, value) => setCurrentProduct((current) => ({ ...current, [field]: value }));
+
+  const toggleDiscount = (enabled) => {
+    setCurrentProduct((current) => {
+      if (enabled) {
+        const baseOrig = Number(current.original_price) > 0
+          ? Number(current.original_price)
+          : (Number(current.price) > 0 ? Number(current.price) : '');
+        return {
+          ...current,
+          has_discount: true,
+          original_price: baseOrig,
+          discount_type: current.discount_type || 'percentage',
+          discount_value: Number(current.discount_value) > 0 ? current.discount_value : 10,
+        };
+      }
+      const restoredPrice = Number(current.original_price) > 0 ? Number(current.original_price) : current.price;
+      return {
+        ...current,
+        has_discount: false,
+        price: restoredPrice,
+        original_price: '',
+        discount_value: '',
+      };
+    });
+  };
 
   const uploadImage = async (event) => {
     const file = event.target.files?.[0];
@@ -225,11 +308,19 @@ export default function AdminProductos() {
   const handleSave = async (event) => {
     event.preventDefault();
     setNotice(null);
-    const price = Number(currentProduct.price);
-    if (!currentProduct.title.trim() || !Number.isFinite(price) || price < 0 || !currentProduct.category) {
+    const discountPreview = computeProductDiscountPreview(currentProduct);
+    const effectiveBasePrice = currentProduct.has_discount
+      ? Number(currentProduct.original_price)
+      : Number(currentProduct.price);
+    if (!currentProduct.title.trim() || !Number.isFinite(effectiveBasePrice) || effectiveBasePrice < 0 || !currentProduct.category) {
       setNotice({ type: 'error', text: 'Completa nombre, categoría y un precio válido.' });
       return;
     }
+    if (currentProduct.has_discount && !discountPreview.isValid) {
+      setNotice({ type: 'error', text: 'Ingresa un descuento válido menor al precio normal (o desactiva la opción de descuento).' });
+      return;
+    }
+    const finalPriceToSend = currentProduct.has_discount ? discountPreview.finalPrice : Math.round(effectiveBasePrice);
     setSaving(true);
     try {
       const response = await authFetch(currentProduct.id ? `${API_URL}/admin/products/${currentProduct.id}` : `${API_URL}/admin/products`, {
@@ -238,7 +329,12 @@ export default function AdminProductos() {
         body: JSON.stringify({
           ...currentProduct,
           title: currentProduct.title.trim(), description: currentProduct.description.trim(),
-          price, stock: Number(currentProduct.stock || 0),
+          price: finalPriceToSend,
+          has_discount: Boolean(currentProduct.has_discount && discountPreview.isValid),
+          original_price: currentProduct.has_discount && discountPreview.isValid ? discountPreview.basePrice : null,
+          discount_type: currentProduct.discount_type || 'percentage',
+          discount_value: currentProduct.has_discount && discountPreview.isValid ? Number(currentProduct.discount_value) : 0,
+          stock: Number(currentProduct.stock || 0),
           low_stock_threshold: Number(currentProduct.low_stock_threshold || 0),
           inventory_unit_cost: Number(currentProduct.inventory_unit_cost || 0),
           barcode: currentProduct.barcode.trim(),
@@ -324,6 +420,7 @@ export default function AdminProductos() {
       <section className="product-kpi-grid">
         <article><Package size={21} /><div><strong>{stats.total}</strong><span>Total</span></div></article>
         <article><CheckCircle size={21} /><div><strong>{stats.active}</strong><span>Activos</span></div></article>
+        <article style={stats.discounted > 0 ? { borderColor: 'rgba(16, 185, 129, 0.45)' } : undefined}><Tag size={21} color={stats.discounted > 0 ? '#10B981' : undefined} /><div><strong>{stats.discounted}</strong><span>Con descuento</span></div></article>
         <article className={stats.low ? 'warning' : ''}><AlertTriangle size={21} /><div><strong>{stats.low}</strong><span>Stock bajo</span></div></article>
         <article className={stats.out ? 'danger' : ''}><Boxes size={21} /><div><strong>{stats.out}</strong><span>Agotados</span></div></article>
       </section>
@@ -333,10 +430,11 @@ export default function AdminProductos() {
           <div className="ds-search product-search"><Search className="ds-search-icon" size={18} /><input className="ds-search-input" value={filters.search} onChange={(event) => setFilters({ ...filters, search: event.target.value })} placeholder="Buscar por nombre, categoría o código…" /></div>
           <select className="ds-select" value={filters.category} onChange={(event) => setFilters({ ...filters, category: event.target.value })}><option value="">Todas las categorías</option>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select>
           <select className="ds-select" value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}><option value="">Todos los estados</option><option value="Activo">Activos</option><option value="Inactivo">Inactivos</option></select>
+          <select className="ds-select" value={filters.discount} onChange={(event) => setFilters({ ...filters, discount: event.target.value })}><option value="">Todas las tarifas</option><option value="yes">Con descuento</option><option value="no">Precio normal</option></select>
           <select className="ds-select" value={filters.stock} onChange={(event) => setFilters({ ...filters, stock: event.target.value })}><option value="">Cualquier inventario</option><option value="controlled">Con control</option><option value="low">Stock bajo</option><option value="out">Agotados</option></select>
           <select className="ds-select" value={filters.featured} onChange={(event) => setFilters({ ...filters, featured: event.target.value })}><option value="">Todos</option><option value="yes">Destacados</option><option value="no">No destacados</option></select>
           <select className="ds-select" value={filters.sort} onChange={(event) => setFilters({ ...filters, sort: event.target.value })}><option value="custom">Orden personalizado (Tienda Web)</option><option value="updated_desc">Actualizados recientemente</option><option value="name_asc">Nombre A–Z</option><option value="name_desc">Nombre Z–A</option><option value="price_asc">Menor precio</option><option value="price_desc">Mayor precio</option><option value="stock_asc">Menor existencia</option></select>
-          {hasFilters && <button className="ds-btn ds-btn-ghost" onClick={() => setFilters({ search: '', category: '', status: '', featured: '', stock: '', sort: 'custom' })}><X size={17} /> Limpiar</button>}
+          {hasFilters && <button className="ds-btn ds-btn-ghost" onClick={() => setFilters({ search: '', category: '', status: '', featured: '', discount: '', stock: '', sort: 'custom' })}><X size={17} /> Limpiar</button>}
         </div>
 
         <div className="ds-table-container product-table-container">
@@ -383,7 +481,31 @@ export default function AdminProductos() {
                 </td>
                 <td><div className="product-name-cell"><ProductImage product={product} /><div><strong>{product.title}</strong><span>{product.description || 'Sin descripción'}</span>{product.barcode && <small>Cod. {product.barcode}</small>}</div></div></td>
                 <td><span className="ds-badge ds-badge-neutral">{product.category || 'Sin categoría'}</span></td>
-                <td><strong>{formatCurrency(product.price)}</strong>{Number(product.inventory_unit_cost) > 0 && <small className="product-cost">Costo {formatCurrency(product.inventory_unit_cost)}</small>}</td>
+                <td>
+                  {product.has_discount && Number(product.original_price) > Number(product.price) ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <strong style={{ color: '#10B981' }}>{formatCurrency(product.price)}</strong>
+                        <span style={{
+                          fontSize: '10.5px',
+                          fontWeight: 800,
+                          padding: '1px 6px',
+                          borderRadius: '999px',
+                          background: 'rgba(239, 68, 68, 0.14)',
+                          color: '#EF4444'
+                        }}>
+                          -{product.discount_percent || Math.round(((Number(product.original_price) - Number(product.price)) / Number(product.original_price)) * 100)}%
+                        </span>
+                      </div>
+                      <small style={{ textDecoration: 'line-through', color: 'var(--ds-text-muted)', fontSize: '11.5px' }}>
+                        {formatCurrency(product.original_price)}
+                      </small>
+                    </div>
+                  ) : (
+                    <strong>{formatCurrency(product.price)}</strong>
+                  )}
+                  {Number(product.inventory_unit_cost) > 0 && <small className="product-cost">Costo {formatCurrency(product.inventory_unit_cost)}</small>}
+                </td>
                 <td><span className={`ds-badge ds-badge-${stockState.tone}`}><Boxes size={13} /> {stockState.label}</span></td>
                 <td><button className={`ds-switch ${product.status === 'Activo' ? 'active' : ''}`} disabled={busyId === product.id} onClick={() => quickUpdate(product, { status: product.status === 'Activo' ? 'Inactivo' : 'Activo' })} aria-label={`${product.status === 'Activo' ? 'Ocultar' : 'Publicar'} ${product.title}`} aria-pressed={product.status === 'Activo'}><i /></button></td>
                 <td><button className={`product-feature-button ${product.is_featured ? 'active' : ''}`} disabled={busyId === product.id} onClick={() => quickUpdate(product, { is_featured: !product.is_featured })} aria-label={`${product.is_featured ? 'Quitar de' : 'Agregar a'} destacados`} aria-pressed={product.is_featured}><Star size={21} fill={product.is_featured ? 'currentColor' : 'none'} /></button></td>
@@ -427,7 +549,7 @@ export default function AdminProductos() {
                 </button>
               </div>
             </div>
-            <div className="product-mobile-heading"><ProductImage product={product} /><div><strong>{product.title}</strong><span>{product.category || 'Sin categoría'}</span></div><strong>{formatCurrency(product.price)}</strong></div><div className="product-mobile-meta"><span className={`ds-badge ds-badge-${product.status === 'Activo' ? 'success' : 'neutral'}`}>{product.status}</span><span className={`ds-badge ds-badge-${stockState.tone}`}>{stockState.label}</span>{product.is_featured && <span className="ds-badge ds-badge-primary"><Star size={12} /> Destacado</span>}</div><div className="product-mobile-actions"><button className="ds-btn ds-btn-secondary" onClick={() => setPreviewProduct(product)}><Eye size={16} /> Ver</button><button className="ds-btn ds-btn-secondary" onClick={() => openProduct(product)}><Pencil size={16} /> Editar</button><button className="ds-btn ds-btn-danger" onClick={() => handleDelete(product)}><Trash2 size={16} /></button></div></article>; 
+            <div className="product-mobile-heading"><ProductImage product={product} /><div><strong>{product.title}</strong><span>{product.category || 'Sin categoría'}</span></div><div style={{ textAlign: 'right' }}>{product.has_discount && Number(product.original_price) > Number(product.price) ? (<><strong style={{ color: '#10B981', display: 'block' }}>{formatCurrency(product.price)}</strong><small style={{ textDecoration: 'line-through', color: 'var(--ds-text-muted)', fontSize: '11px' }}>{formatCurrency(product.original_price)}</small></>) : <strong>{formatCurrency(product.price)}</strong>}</div></div><div className="product-mobile-meta"><span className={`ds-badge ds-badge-${product.status === 'Activo' ? 'success' : 'neutral'}`}>{product.status}</span>{product.has_discount && Number(product.original_price) > Number(product.price) && <span className="ds-badge ds-badge-danger">-{product.discount_percent || Math.round(((Number(product.original_price) - Number(product.price)) / Number(product.original_price)) * 100)}% OFF</span>}<span className={`ds-badge ds-badge-${stockState.tone}`}>{stockState.label}</span>{product.is_featured && <span className="ds-badge ds-badge-primary"><Star size={12} /> Destacado</span>}</div><div className="product-mobile-actions"><button className="ds-btn ds-btn-secondary" onClick={() => setPreviewProduct(product)}><Eye size={16} /> Ver</button><button className="ds-btn ds-btn-secondary" onClick={() => openProduct(product)}><Pencil size={16} /> Editar</button><button className="ds-btn ds-btn-danger" onClick={() => handleDelete(product)}><Trash2 size={16} /></button></div></article>; 
         })}{!visibleProducts.length && <div className="ds-empty-state"><Package size={38} /><strong>No encontramos productos</strong></div>}</div>
 
         <footer className="product-pagination"><span>Mostrando {start}–{end} de {filteredProducts.length}</span><div><button className="ds-btn-icon ds-btn-secondary" disabled={page === 1} onClick={() => setPage((value) => value - 1)} aria-label="Página anterior"><ChevronLeft size={18} /></button><strong>Página {page} de {pageCount}</strong><button className="ds-btn-icon ds-btn-secondary" disabled={page === pageCount} onClick={() => setPage((value) => value + 1)} aria-label="Página siguiente"><ChevronRight size={18} /></button></div></footer>
@@ -436,7 +558,151 @@ export default function AdminProductos() {
       {isModalOpen && <div className="ds-modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setIsModalOpen(false); }}><div className="ds-modal ds-modal-xl product-modal" role="dialog" aria-modal="true" aria-labelledby="product-modal-title"><form onSubmit={handleSave}>
         <div className="ds-modal-header"><div><span className="ds-page-kicker">{currentProduct.id ? 'Edición' : 'Nuevo registro'}</span><h2 id="product-modal-title" className="ds-modal-title">{currentProduct.id ? currentProduct.title : 'Crear producto'}</h2></div><button type="button" className="ds-modal-close" disabled={saving} onClick={() => setIsModalOpen(false)} aria-label="Cerrar"><X size={22} /></button></div>
         <div className="ds-modal-body"><div className="product-form-layout">
-          <section className="ds-form"><div className="product-form-section"><strong>Información de venta</strong><span>Datos visibles en la tienda.</span></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-name">Nombre</label><input id="product-name" className="ds-input" required maxLength={255} value={currentProduct.title} onChange={(event) => updateProduct('title', event.target.value)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-description">Descripción</label><textarea id="product-description" className="ds-textarea" maxLength={1000} value={currentProduct.description} onChange={(event) => updateProduct('description', event.target.value)} /></div><div className="ds-form-grid"><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-price">Precio</label><input id="product-price" type="number" min="0" step="1" className="ds-input" required value={currentProduct.price} onChange={(event) => updateProduct('price', event.target.value)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-category">Categoría</label><select id="product-category" className="ds-select" required value={currentProduct.category} onChange={(event) => updateProduct('category', event.target.value)}><option value="">Selecciona…</option>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select></div></div><div className="ds-form-grid"><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-units-count">Unidades de comida</label><input id="product-units-count" type="number" min="0" step="1" className="ds-input" value={currentProduct.units_count ?? 1} onChange={(event) => updateProduct('units_count', event.target.value)} placeholder="1 (combos: 2, 3...)" /><small style={{ color: 'var(--ds-text-muted)', fontSize: '11px', marginTop: '2px', display: 'block' }}>Unidades que cocina prepara (ej: 1 simple, 3 para un Trío).</small></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-status">Estado</label><select id="product-status" className="ds-select" value={currentProduct.status} onChange={(event) => updateProduct('status', event.target.value)}><option value="Activo">Activo</option><option value="Inactivo">Inactivo</option></select></div></div><div className="ds-form-group"><label className="product-feature-field"><input type="checkbox" checked={currentProduct.is_featured} onChange={(event) => updateProduct('is_featured', event.target.checked)} /><Star size={20} fill={currentProduct.is_featured ? 'currentColor' : 'none'} /><span><strong>Producto destacado</strong><small>Aparece primero en la tienda.</small></span></label></div>
+          <section className="ds-form"><div className="product-form-section"><strong>Información de venta</strong><span>Datos visibles en la tienda.</span></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-name">Nombre</label><input id="product-name" className="ds-input" required maxLength={255} value={currentProduct.title} onChange={(event) => updateProduct('title', event.target.value)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-description">Descripción</label><textarea id="product-description" className="ds-textarea" maxLength={1000} value={currentProduct.description} onChange={(event) => updateProduct('description', event.target.value)} /></div><div className="ds-form-grid"><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-price">{currentProduct.has_discount ? 'Precio normal (antes del dcto.)' : 'Precio'}</label><input id="product-price" type="number" min="0" step="1" className="ds-input" required value={currentProduct.has_discount ? currentProduct.original_price : currentProduct.price} onChange={(event) => updateProduct(currentProduct.has_discount ? 'original_price' : 'price', event.target.value)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-category">Categoría</label><select id="product-category" className="ds-select" required value={currentProduct.category} onChange={(event) => updateProduct('category', event.target.value)}><option value="">Selecciona…</option>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select></div></div>
+            {(() => {
+              const dp = computeProductDiscountPreview(currentProduct);
+              return (
+                <div style={{
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  border: currentProduct.has_discount ? '1.5px solid rgba(16, 185, 129, 0.45)' : '1px solid var(--ds-border, #E2E8F0)',
+                  background: currentProduct.has_discount ? 'rgba(16, 185, 129, 0.06)' : 'var(--ds-bg-elevated, rgba(148,163,184,0.06))',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px'
+                }}>
+                  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', cursor: 'pointer' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Percent size={17} color={currentProduct.has_discount ? '#10B981' : 'var(--ds-text-secondary)'} />
+                      <div>
+                        <strong style={{ display: 'block', fontSize: '13.5px', color: 'var(--ds-text-primary)' }}>
+                          Aplicar descuento a este producto
+                        </strong>
+                        <small style={{ fontSize: '11.5px', color: 'var(--ds-text-muted)' }}>
+                          Muestra el precio anterior tachado y la oferta en la tienda
+                        </small>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(currentProduct.has_discount)}
+                      onChange={(e) => toggleDiscount(e.target.checked)}
+                      style={{ width: '18px', height: '18px', accentColor: '#10B981', cursor: 'pointer' }}
+                    />
+                  </label>
+
+                  {currentProduct.has_discount && (
+                    <>
+                      <div className="ds-form-grid" style={{ marginTop: '2px' }}>
+                        <div className="ds-form-group" style={{ marginBottom: 0 }}>
+                          <label className="ds-form-label" htmlFor="product-discount-type">Tipo de descuento</label>
+                          <select
+                            id="product-discount-type"
+                            className="ds-select"
+                            value={currentProduct.discount_type || 'percentage'}
+                            onChange={(e) => updateProduct('discount_type', e.target.value)}
+                          >
+                            <option value="percentage">Porcentaje (%)</option>
+                            <option value="amount">Descontar valor ($ COP)</option>
+                            <option value="fixed_price">Fijar precio final de oferta ($)</option>
+                          </select>
+                        </div>
+                        <div className="ds-form-group" style={{ marginBottom: 0 }}>
+                          <label className="ds-form-label" htmlFor="product-discount-value">
+                            {currentProduct.discount_type === 'amount'
+                              ? 'Valor a descontar ($)'
+                              : currentProduct.discount_type === 'fixed_price'
+                                ? 'Precio final en oferta ($)'
+                                : 'Porcentaje de dcto. (%)'}
+                          </label>
+                          <input
+                            id="product-discount-value"
+                            type="number"
+                            min="1"
+                            max={currentProduct.discount_type === 'percentage' ? '99' : undefined}
+                            step="1"
+                            className="ds-input"
+                            placeholder={currentProduct.discount_type === 'percentage' ? 'Ej: 15' : 'Ej: 3000'}
+                            value={currentProduct.discount_value}
+                            onChange={(e) => updateProduct('discount_value', e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      {(currentProduct.discount_type || 'percentage') === 'percentage' && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {QUICK_DISCOUNT_PERCENTS.map((pct) => {
+                            const active = Number(currentProduct.discount_value) === pct;
+                            return (
+                              <button
+                                key={pct}
+                                type="button"
+                                onClick={() => updateProduct('discount_value', pct)}
+                                style={{
+                                  padding: '3px 9px',
+                                  borderRadius: '999px',
+                                  fontSize: '11.5px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  border: active ? '1.5px solid #10B981' : '1px solid var(--ds-border, #CBD5E1)',
+                                  background: active ? '#10B981' : 'var(--ds-bg-surface, #FFFFFF)',
+                                  color: active ? '#FFFFFF' : 'var(--ds-text-secondary)'
+                                }}
+                              >
+                                -{pct}%
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {dp.basePrice > 0 && (
+                        <div style={{
+                          padding: '8px 11px',
+                          borderRadius: '8px',
+                          background: 'var(--ds-bg-surface, #FFFFFF)',
+                          border: '1px solid var(--ds-border, #E2E8F0)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '8px',
+                          fontSize: '12.5px'
+                        }}>
+                          {dp.isValid ? (
+                            <>
+                              <div>
+                                <span style={{ color: 'var(--ds-text-muted)', textDecoration: 'line-through', marginRight: '8px' }}>
+                                  {formatCurrency(dp.basePrice)}
+                                </span>
+                                <strong style={{ color: '#10B981', fontSize: '15px' }}>
+                                  {formatCurrency(dp.finalPrice)}
+                                </strong>
+                              </div>
+                              <span style={{
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                background: 'rgba(239, 68, 68, 0.14)',
+                                color: '#EF4444',
+                                fontWeight: 800,
+                                fontSize: '11.5px'
+                              }}>
+                                -{dp.percent}% OFF · Ahorra {formatCurrency(dp.savings)}
+                              </span>
+                            </>
+                          ) : (
+                            <span style={{ color: '#D97706', fontWeight: 600 }}>
+                              Ingresa un descuento menor al precio normal ({formatCurrency(dp.basePrice)}) para activar la oferta.
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
+            <div className="ds-form-grid"><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-units-count">Unidades de comida</label><input id="product-units-count" type="number" min="0" step="1" className="ds-input" value={currentProduct.units_count ?? 1} onChange={(event) => updateProduct('units_count', event.target.value)} placeholder="1 (combos: 2, 3...)" /><small style={{ color: 'var(--ds-text-muted)', fontSize: '11px', marginTop: '2px', display: 'block' }}>Unidades que cocina prepara (ej: 1 simple, 3 para un Trío).</small></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-status">Estado</label><select id="product-status" className="ds-select" value={currentProduct.status} onChange={(event) => updateProduct('status', event.target.value)}><option value="Activo">Activo</option><option value="Inactivo">Inactivo</option></select></div></div><div className="ds-form-group"><label className="product-feature-field"><input type="checkbox" checked={currentProduct.is_featured} onChange={(event) => updateProduct('is_featured', event.target.checked)} /><Star size={20} fill={currentProduct.is_featured ? 'currentColor' : 'none'} /><span><strong>Producto destacado</strong><small>Aparece primero en la tienda.</small></span></label></div>
           </section>
           <section className="ds-form"><div className="product-form-section"><strong>Imagen</strong><span>Archivo o URL del producto.</span></div><div className="product-image-editor">{currentProduct.image ? <img key={currentProduct.image} src={currentProduct.image} alt="Vista previa" /> : <div><ImageIcon size={40} /><span>Sin imagen</span></div>}<div><label className="ds-btn ds-btn-secondary" style={{ opacity: optimizingImage ? 0.7 : 1, pointerEvents: optimizingImage ? 'none' : 'auto' }}>{optimizingImage ? <RefreshCw size={17} className="ds-spin" /> : <Upload size={17} />} {optimizingImage ? 'Optimizando…' : 'Subir imagen'}<input type="file" accept="image/*" onChange={uploadImage} disabled={optimizingImage} /></label>{currentProduct.image && <button type="button" className="ds-btn ds-btn-ghost" disabled={optimizingImage} onClick={() => updateProduct('image', '')}><Trash2 size={17} /> Quitar</button>}</div></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-image-url">URL de imagen</label><input id="product-image-url" className="ds-input" value={currentProduct.image?.startsWith('data:') ? '' : currentProduct.image} onChange={(event) => updateProduct('image', event.target.value)} placeholder="https://…" /></div>
           </section>
@@ -489,7 +755,7 @@ export default function AdminProductos() {
         <div className="ds-modal-footer"><button type="button" className="ds-btn ds-btn-secondary" disabled={saving} onClick={() => setIsModalOpen(false)}>Cancelar</button><button className="ds-btn ds-btn-primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar producto'}</button></div>
       </form></div></div>}
 
-      {previewProduct && <div className="ds-modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewProduct(null); }}><div className="ds-modal product-preview-modal" role="dialog" aria-modal="true" aria-labelledby="product-preview-title"><div className="ds-modal-header"><h2 id="product-preview-title" className="ds-modal-title">Vista en tienda</h2><button className="ds-modal-close" onClick={() => setPreviewProduct(null)} aria-label="Cerrar"><X size={22} /></button></div><div className="ds-modal-body"><div className="product-store-preview"><ProductImage product={previewProduct} size="preview" /><span className="ds-badge ds-badge-neutral">{previewProduct.category}</span>{previewProduct.is_featured && <span className="ds-badge ds-badge-primary"><Star size={12} /> Destacado</span>}<h3>{previewProduct.title}</h3><p>{previewProduct.description || 'Sin descripción'}</p><strong>{formatCurrency(previewProduct.price)}</strong><button className="ds-btn ds-btn-primary" type="button">Agregar al pedido</button></div></div></div></div>}
+      {previewProduct && <div className="ds-modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewProduct(null); }}><div className="ds-modal product-preview-modal" role="dialog" aria-modal="true" aria-labelledby="product-preview-title"><div className="ds-modal-header"><h2 id="product-preview-title" className="ds-modal-title">Vista en tienda</h2><button className="ds-modal-close" onClick={() => setPreviewProduct(null)} aria-label="Cerrar"><X size={22} /></button></div><div className="ds-modal-body"><div className="product-store-preview"><ProductImage product={previewProduct} size="preview" /><div style={{ display: 'flex', gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}><span className="ds-badge ds-badge-neutral">{previewProduct.category}</span>{previewProduct.is_featured && <span className="ds-badge ds-badge-primary"><Star size={12} /> Destacado</span>}{previewProduct.has_discount && Number(previewProduct.original_price) > Number(previewProduct.price) && <span className="ds-badge ds-badge-danger">-{previewProduct.discount_percent || Math.round(((Number(previewProduct.original_price) - Number(previewProduct.price)) / Number(previewProduct.original_price)) * 100)}% OFF</span>}</div><h3>{previewProduct.title}</h3><p>{previewProduct.description || 'Sin descripción'}</p>{previewProduct.has_discount && Number(previewProduct.original_price) > Number(previewProduct.price) ? (<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px' }}><span style={{ textDecoration: 'line-through', color: 'var(--ds-text-muted)', fontSize: '15px' }}>{formatCurrency(previewProduct.original_price)}</span><strong style={{ color: '#10B981' }}>{formatCurrency(previewProduct.price)}</strong></div>) : <strong>{formatCurrency(previewProduct.price)}</strong>}<button className="ds-btn ds-btn-primary" type="button">Agregar al pedido</button></div></div></div></div>}
     </div>
   );
 }
