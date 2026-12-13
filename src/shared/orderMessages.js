@@ -131,7 +131,7 @@ export function buildReadyOrderWhatsAppMessage({
   const isPickup = String(deliveryType || '').toLowerCase() !== 'domicilio';
   if (isPickup) {
     return normalizeWhatsAppMessage([
-      `${WHATSAPP_ICONS.burger} ${restaurantName}`,
+      `${restaurantName}`,
       '',
       '¡Buenas noticias!',
       `Tu pedido #${orderNumber} ya está listo para recoger. ${WHATSAPP_ICONS.celebrate}`,
@@ -148,7 +148,7 @@ export function buildReadyOrderWhatsAppMessage({
   if (String(providerType || '').startsWith('external_')) {
     const alreadyDispatched = ['Entregado al operador externo', 'En camino', 'Entregado'].includes(status);
     return normalizeWhatsAppMessage([
-      `${WHATSAPP_ICONS.burger} ${restaurantName}`,
+      `${restaurantName}`,
       '',
       alreadyDispatched ? '¡Tu pedido ya salió!' : '¡Tu pedido ya tiene operador logístico!',
       '',
@@ -161,7 +161,7 @@ export function buildReadyOrderWhatsAppMessage({
     ].join('\n'));
   }
   return normalizeWhatsAppMessage([
-    `${WHATSAPP_ICONS.burger} ${restaurantName}`,
+    `${restaurantName}`,
     '',
     '¡Buenas noticias!',
     `Tu pedido #${orderNumber} está listo y pronto será entregado al domiciliario.`,
