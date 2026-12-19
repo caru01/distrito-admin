@@ -2,14 +2,15 @@ import { API_URL } from '../config/api';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { printTicket, dispatchPrint } from '../services/printService';
+import { copCurrencyFormatter as formatter } from '../utils/formatters';
+import { smartTitleCase, smartAddressCase, smartSentenceCase } from '../utils/textFormat';
+import CopMoneyInput from '../components/CopMoneyInput';
 import {
   Zap, Search, ShoppingCart, Trash2, Plus, Minus, ChefHat, Printer,
   MessageCircle, Phone, Globe, Store, Smartphone, Banknote, Wallet, CreditCard,
   MapPin, User, X, CheckCircle, AlertCircle, Clock, TrendingUp,
   Package, LayoutGrid, PieChart, MessageSquare, RotateCcw
 } from 'lucide-react';
-
-const formatter = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', minimumFractionDigits: 0 });
 
 const colombiaParts = (value = new Date()) => Object.fromEntries(
   new Intl.DateTimeFormat('en-US', {
@@ -580,21 +581,25 @@ export default function TomarPedido() {
         : `${API_URL}/checkout`;
       const method = editId ? 'PUT' : 'POST';
 
-      let finalNotes = customer.notes || '';
+      const cleanName = smartTitleCase(customer.name);
+      const cleanAddress = smartAddressCase(customer.address);
+      const cleanBarrio = smartTitleCase(customer.barrio);
+      const cleanRef = smartSentenceCase(customer.reference || '');
+
+      let finalNotes = smartSentenceCase((customer.notes || '').replace(/\(Pago Compartido:[^\)]+\)\s*/gi, '').trim());
       if (customer.paymentMethod === 'compartido') {
         const cSplit = Number(customer.cash_split);
         const tSplit = Number(customer.transfer_split);
-        finalNotes = finalNotes.replace(/\(Pago Compartido:[^\)]+\)\s*/gi, '').trim();
         const splitText = `(Pago Compartido: $${cSplit.toLocaleString('es-CO')} efectivo, $${tSplit.toLocaleString('es-CO')} transferencia)`;
         finalNotes = finalNotes ? `${finalNotes}\n${splitText}` : splitText;
       }
 
       const bodyData = {
-        customer_name:     customer.name,
+        customer_name:     cleanName,
         customer_phone:    customer.phone.trim() || null,
         crm_contact_id:    customer.crm_contact_id || null,
-        address:           customer.address,
-        barrio:            customer.barrio,
+        address:           cleanAddress,
+        barrio:            cleanBarrio,
         delivery_type:     customer.deliveryType,
         payment_method:    customer.paymentMethod,
         cash_split:        customer.paymentMethod === 'compartido' ? customer.cash_split : undefined,
@@ -603,26 +608,26 @@ export default function TomarPedido() {
         voucher_reference: customer.voucher_reference || '',
         source:            customer.source,
         notes:             finalNotes,
-        reference:         customer.reference || '',
-        delivery_reference: customer.reference || '',
+        reference:         cleanRef,
+        delivery_reference: cleanRef,
         apartment:         customer.apartment || '',
         delivery_apartment: customer.apartment || '',
         tower:             customer.tower || '',
         delivery_tower:    customer.tower || '',
         floor:             customer.floor || '',
         delivery_floor:    customer.floor || '',
-        cart:              cart.map(i => ({ id: i.id, title: i.title, price: i.price, quantity: i.qty, notes: i.notes || undefined })),
+        cart:              cart.map(i => ({ id: i.id, title: smartTitleCase(i.title), price: i.price, quantity: i.qty, notes: i.notes ? smartSentenceCase(i.notes) : undefined })),
         total,
         status:            sendToKitchen ? 'En preparación' : 'Nuevo',
         created_at:        customer.created_at || undefined,
         customer: {
-          name: customer.name,
+          name: cleanName,
           phone: customer.phone.trim() || null,
           crm_contact_id: customer.crm_contact_id || null,
           bsuid: customer.bsuid || null,
           username: customer.username || null,
-          address: customer.address,
-          barrio: customer.barrio,
+          address: cleanAddress,
+          barrio: cleanBarrio,
           deliveryType: customer.deliveryType,
           paymentMethod: customer.paymentMethod,
           cash_split: customer.paymentMethod === 'compartido' ? customer.cash_split : undefined,
@@ -631,7 +636,7 @@ export default function TomarPedido() {
           voucher_reference: customer.voucher_reference || '',
           source: customer.source,
           notes: finalNotes,
-          reference: customer.reference,
+          reference: cleanRef,
           apartment: customer.apartment,
           tower: customer.tower,
           floor: customer.floor,
@@ -670,10 +675,10 @@ export default function TomarPedido() {
         const authoritativeTotal = Number(data.order?.total ?? data.total ?? total);
         const printOrder = {
           id: orderIdToPrint,
-          customer_name: customer.name,
+          customer_name: cleanName,
           customer_phone: customer.phone,
-          address: customer.address,
-          barrio: customer.barrio,
+          address: cleanAddress,
+          barrio: cleanBarrio,
           delivery_type: customer.deliveryType,
           payment_method: customer.paymentMethod,
           cashAmount: customer.paymentMethod === 'efectivo' && customer.cashAmount !== undefined && customer.cashAmount !== '' ? Number(customer.cashAmount) : undefined,
@@ -830,7 +835,7 @@ export default function TomarPedido() {
         )}
         {cartCount > 0 && !isCompactLayout && (
           <div className="ds-badge ds-badge-warning" style={{ backgroundColor: 'var(--ds-primary)', color: '#000', fontSize: '14px', padding: '6px 14px', fontWeight: 700 }}>
-            {cartCount} {cartCount === 1 ? 'producto' : 'productos'} (${total.toLocaleString()})
+            {cartCount} {cartCount === 1 ? 'producto' : 'productos'} ({formatter.format(total)})
           </div>
         )}
       </div>
@@ -1429,18 +1434,15 @@ export default function TomarPedido() {
                     <span style={{ fontWeight: 700, fontSize: '12px', color: '#10B981', display: 'block', marginBottom: '4px' }}>
                       💵 Efectivo entregado (para calcular cambio)
                     </span>
-                    <input 
-                      type="number" 
-                      min="0"
-                      step="1"
-                      placeholder="Opcional (Enter asume pago exacto)" 
-                      value={customer.cashAmount || ''} 
-                      onChange={e => {
-                        const val = e.target.value;
-                        setCustomer(c => ({ ...c, cashAmount: val ? Number(val) : undefined }));
-                      }} 
-                      className="ds-input" 
-                      style={{ height: '42px', fontSize: '13px', border: '1.5px solid #10B981', backgroundColor: 'rgba(16, 185, 129, 0.08)', color: 'var(--ds-text-primary, #0F172A)' }} 
+                    <CopMoneyInput
+                      placeholder="Opcional (Enter asume pago exacto)"
+                      value={customer.cashAmount ?? ''}
+                      allowZero={false}
+                      prefixColor="#10B981"
+                      onValueChange={(raw, num) => {
+                        setCustomer(c => ({ ...c, cashAmount: raw ? num : undefined }));
+                      }}
+                      style={{ height: '42px', fontSize: '13px', border: '1.5px solid #10B981', backgroundColor: 'rgba(16, 185, 129, 0.08)', color: 'var(--ds-text-primary, #0F172A)' }}
                     />
                     {customer.cashAmount !== undefined && Number(customer.cashAmount) > 0 && Number(customer.cashAmount) < total && (
                       <span style={{ fontSize: '11px', color: '#EF4444', display: 'block', marginTop: '4px' }}>
@@ -1473,28 +1475,24 @@ export default function TomarPedido() {
                   <div style={{ marginTop: '10px', display: 'flex', gap: '8px' }}>
                     <div style={{ flex: 1 }}>
                       <span style={{ fontWeight: 700, fontSize: '12px', color: '#059669', display: 'block', marginBottom: '4px' }}>💵 Efectivo</span>
-                      <input 
-                        type="number" 
-                        min="0"
-                        step="1"
-                        placeholder="Ej: 10000" 
-                        value={customer.cash_split || ''} 
-                        onChange={e => setCustomer(c => ({ ...c, cash_split: e.target.value }))} 
-                        className="ds-input" 
-                        style={{ height: '42px', fontSize: '13px', border: '1.5px solid #10B981', backgroundColor: 'rgba(16, 185, 129, 0.08)', color: 'var(--ds-text-primary, #0F172A)' }} 
+                      <CopMoneyInput
+                        placeholder="Ej: 10.000"
+                        value={customer.cash_split || ''}
+                        allowZero={false}
+                        prefixColor="#10B981"
+                        onValueChange={(raw) => setCustomer(c => ({ ...c, cash_split: raw }))}
+                        style={{ height: '42px', fontSize: '13px', border: '1.5px solid #10B981', backgroundColor: 'rgba(16, 185, 129, 0.08)', color: 'var(--ds-text-primary, #0F172A)' }}
                       />
                     </div>
                     <div style={{ flex: 1 }}>
                       <span style={{ fontWeight: 700, fontSize: '12px', color: '#7C3AED', display: 'block', marginBottom: '4px' }}>💳 Transferencia</span>
-                      <input 
-                        type="number" 
-                        min="0"
-                        step="1"
-                        placeholder="Ej: 15000" 
-                        value={customer.transfer_split || ''} 
-                        onChange={e => setCustomer(c => ({ ...c, transfer_split: e.target.value }))} 
-                        className="ds-input" 
-                        style={{ height: '42px', fontSize: '13px', border: '1.5px solid #8B5CF6', backgroundColor: 'rgba(139, 92, 246, 0.08)', color: 'var(--ds-text-primary, #0F172A)' }} 
+                      <CopMoneyInput
+                        placeholder="Ej: 15.000"
+                        value={customer.transfer_split || ''}
+                        allowZero={false}
+                        prefixColor="#8B5CF6"
+                        onValueChange={(raw) => setCustomer(c => ({ ...c, transfer_split: raw }))}
+                        style={{ height: '42px', fontSize: '13px', border: '1.5px solid #8B5CF6', backgroundColor: 'rgba(139, 92, 246, 0.08)', color: 'var(--ds-text-primary, #0F172A)' }}
                       />
                     </div>
                   </div>

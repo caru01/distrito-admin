@@ -12,33 +12,34 @@ import {
 } from 'lucide-react';
 import { API_URL } from '../config/api';
 import { formatCurrency, formatDateTime, formatDateOnly } from '../utils/formatters';
+import { smartTitleCase } from '../utils/textFormat';
+import { authFetch } from '../utils/http';
 import ProductionFinancialPlanner from '../components/ProductionFinancialPlanner';
 import PdfDocumentPreview, { isPdfSource, openPdfInNewTab } from '../components/PdfDocumentPreview';
-
-const authFetch = (url, options = {}) => {
-  const token = sessionStorage.getItem('distrito_admin_token');
-  return fetch(url, {
-    ...options,
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {})
-    }
-  });
-};
+import CopMoneyInput from '../components/CopMoneyInput';
 
 export default function AdminInventario() {
   const fetchAuth = authFetch;
   
   const location = useLocation();
 
-  // TABS: 'estado_stock' | 'alertas' | 'insumos' | 'compras' | 'recetas' | 'kardex' | 'rentabilidad'
-  const [activeTab, setActiveTab] = useState('estado_stock'); 
+  // 9 PESTAÑAS PRINCIPALES UNIFICADAS (+ acceso opcional a vistas avanzadas)
+  const [activeTab, setActiveTab] = useState('insumos');
+  const [showAdvancedTabs, setShowAdvancedTabs] = useState(false);
+  const [profitSubView, setProfitSubView] = useState('rentabilidad'); // 'rentabilidad' | 'valoracion'
 
-  // Sincronizar tab desde URL query param (ej: ?tab=alertas)
+  // Sincronizar tab desde URL query param (compatible con ?tab=estado_stock y ?tab=valoracion)
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const tabParam = params.get('tab');
-    if (tabParam && ['estado_stock', 'alertas', 'insumos', 'compras', 'recetas', 'plan_produccion', 'produccion', 'modificadores', 'conteo_fisico', 'proveedores', 'kardex', 'valoracion', 'rentabilidad'].includes(tabParam)) {
+    if (!tabParam) return;
+    if (tabParam === 'estado_stock') {
+      setActiveTab('insumos');
+    } else if (tabParam === 'valoracion') {
+      setActiveTab('rentabilidad');
+      setProfitSubView('valoracion');
+    } else if (['insumos', 'alertas', 'compras', 'recetas', 'plan_produccion', 'produccion', 'modificadores', 'conteo_fisico', 'proveedores', 'kardex', 'rentabilidad'].includes(tabParam)) {
+      if (tabParam === 'produccion' || tabParam === 'modificadores') setShowAdvancedTabs(true);
       setActiveTab(tabParam);
     }
   }, [location.search]);
@@ -262,10 +263,71 @@ export default function AdminInventario() {
   const [movementDetailModal, setMovementDetailModal] = useState(false);
   const [selectedMovement, setSelectedMovement] = useState(null);
 
-  // Rentabilidad & Detalle
+  // Rentabilidad & Detalle + Simulador de Precio
   const [profitSearch, setProfitSearch] = useState('');
   const [profitFilter, setProfitFilter] = useState('ALL');
   const [expandedProfitId, setExpandedProfitId] = useState(null);
+  const [simulatedPrices, setSimulatedPrices] = useState({});
+
+  // Modo Factura Multi-Insumo (Compras)
+  const [purchaseMode, setPurchaseMode] = useState('multi'); // 'multi' | 'single'
+  const [batchHeader, setBatchHeader] = useState({
+    supplier: '',
+    purchase_date: getTodayColombia(),
+    notes: '',
+    invoice_url: '',
+    reset_negative_stock: true,
+  });
+  const [batchSupplierFocused, setBatchSupplierFocused] = useState(false);
+  const [batchLines, setBatchLines] = useState([
+    { key: 'line_init_1', inventory_id: '', quantity: 1, purchase_unit: 'unidad', total_cost: '', notes: '' },
+  ]);
+
+  // Edición rápida de cantidades en Recetas + filtro Sin Receta
+  const [recipeOnlyMissing, setRecipeOnlyMissing] = useState(false);
+  const [editingRecipeQtys, setEditingRecipeQtys] = useState({});
+
+  // Auto-guardado de borrador de Conteo Físico + filtro Solo Diferencias
+  const [auditOnlyDiffs, setAuditOnlyDiffs] = useState(false);
+  useEffect(() => {
+    try {
+      const savedDraft = localStorage.getItem('distrito_audit_draft_v1');
+      if (savedDraft) {
+        const parsed = JSON.parse(savedDraft);
+        if (parsed?.counts && typeof parsed.counts === 'object' && Object.keys(parsed.counts).length > 0) {
+          setAuditCounts(parsed.counts);
+        }
+        if (parsed?.notes) setAuditNotes(parsed.notes);
+        if (parsed?.auditedBy) setAuditAuditedBy(parsed.auditedBy);
+      }
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (Object.keys(auditCounts).length === 0 && !auditNotes) {
+        localStorage.removeItem('distrito_audit_draft_v1');
+      } else {
+        localStorage.setItem(
+          'distrito_audit_draft_v1',
+          JSON.stringify({ counts: auditCounts, notes: auditNotes, auditedBy: auditAuditedBy })
+        );
+      }
+    } catch {
+      // Ignorar errores de cuota
+    }
+  }, [auditCounts, auditNotes, auditAuditedBy]);
+
+  // Proveedores: expandir comparador de precios de insumos
+  const [expandedSupplierId, setExpandedSupplierId] = useState(null);
+
+  // Kardex: paginación ligera
+  const [kardexPage, setKardexPage] = useState(1);
+  useEffect(() => {
+    setKardexPage(1);
+  }, [kardexFilterInsumo, kardexFilterType, kardexDateFrom, kardexDateTo, kardexSearch]);
 
   // Función utilitaria para exportar a CSV
   const exportToCSV = useCallback((filename, rows) => {
@@ -1559,7 +1621,11 @@ export default function AdminInventario() {
       const res = await fetchAuth(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(supplierForm)
+        body: JSON.stringify({
+          ...supplierForm,
+          name: smartTitleCase(supplierForm.name),
+          contact_name: supplierForm.contact_name ? smartTitleCase(supplierForm.contact_name) : supplierForm.contact_name,
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error al guardar proveedor');
@@ -1808,13 +1874,48 @@ export default function AdminInventario() {
 
   const filteredAuditInsumos = useMemo(() => {
     return insumos.filter((item) => {
+      if (String(item.status || 'Activo') === 'Inactivo') return false;
       const name = (item.name || '').toLowerCase();
       const sku = (item.sku || '').toLowerCase();
       const matchesSearch = !auditSearch.trim() || name.includes(auditSearch.trim().toLowerCase()) || sku.includes(auditSearch.trim().toLowerCase());
       const matchesCat = auditCategoryFilter === 'ALL' || item.category === auditCategoryFilter;
-      return matchesSearch && matchesCat;
+      if (!matchesSearch || !matchesCat) return false;
+      if (auditOnlyDiffs) {
+        const val = auditCounts[item.id];
+        if (val === undefined || val === '') return (Number(item.stock) || 0) < 0;
+        return Number(val) !== (Number(item.stock) || 0);
+      }
+      return true;
     });
-  }, [insumos, auditSearch, auditCategoryFilter]);
+  }, [insumos, auditSearch, auditCategoryFilter, auditOnlyDiffs, auditCounts]);
+
+  const handleResetAllAuditNegativesToZero = () => {
+    const negatives = insumos.filter((i) => (Number(i.stock) || 0) < 0);
+    if (!negatives.length) {
+      return showToast('No tienes ningún insumo con saldo negativo actualmente');
+    }
+    setAuditCounts((prev) => {
+      const next = { ...prev };
+      negatives.forEach((n) => {
+        next[n.id] = '0';
+      });
+      return next;
+    });
+    showToast(`✓ Se pusieron ${negatives.length} insumos negativos en 0 en la planilla. Revisa y presiona "Conciliar y Ajustar"`);
+  };
+
+  const handleFillRemainingAuditAsSystem = () => {
+    setAuditCounts((prev) => {
+      const next = { ...prev };
+      filteredAuditInsumos.forEach((i) => {
+        if (next[i.id] === undefined || next[i.id] === '') {
+          next[i.id] = String(Math.max(0, Number(i.stock) || 0));
+        }
+      });
+      return next;
+    });
+    showToast('✓ Insumos sin conteo rellenados con el stock del sistema (negativos llevados a 0)');
+  };
 
   const handlePrintAuditSheet = useCallback(() => {
     if (!insumos || insumos.length === 0) {
@@ -2154,7 +2255,11 @@ export default function AdminInventario() {
       const res = await fetchAuth(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(insumoForm)
+        body: JSON.stringify({
+          ...insumoForm,
+          name: smartTitleCase(insumoForm.name),
+          category: insumoForm.category ? smartTitleCase(insumoForm.category) : insumoForm.category,
+        })
       });
       const data = await res.json();
 
@@ -2210,7 +2315,11 @@ export default function AdminInventario() {
       const res = await fetchAuth(`${API_URL}/admin/inventory`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(quickInsumoForm)
+        body: JSON.stringify({
+          ...quickInsumoForm,
+          name: smartTitleCase(quickInsumoForm.name),
+          category: quickInsumoForm.category ? smartTitleCase(quickInsumoForm.category) : quickInsumoForm.category,
+        })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error al crear insumo');
@@ -2235,11 +2344,21 @@ export default function AdminInventario() {
   };
 
   // ==========================================
-  // HANDLERS: COMPRAS Y EDICIÓN SEGURA
+  // HANDLERS: COMPRAS (INDIVIDUAL + FACTURA MULTI-INSUMO + ANULACIÓN)
   // ==========================================
-  const handleInvoiceFileUpload = (e, isEdit = false) => {
+  const handleInvoiceFileUpload = (e, targetMode = 'single') => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    const assignUrl = (dataUrl) => {
+      if (targetMode === true || targetMode === 'edit') {
+        setEditPurchaseForm((prev) => ({ ...prev, invoice_url: dataUrl }));
+      } else if (targetMode === 'batch') {
+        setBatchHeader((prev) => ({ ...prev, invoice_url: dataUrl }));
+      } else {
+        setPurchaseForm((prev) => ({ ...prev, invoice_url: dataUrl }));
+      }
+    };
 
     if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
       if (file.size > 5 * 1024 * 1024) {
@@ -2254,11 +2373,7 @@ export default function AdminInventario() {
           const commaIdx = dataUrl.indexOf(',');
           if (commaIdx !== -1) dataUrl = `data:application/pdf;base64,${dataUrl.slice(commaIdx + 1)}`;
         }
-        if (isEdit) {
-          setEditPurchaseForm((prev) => ({ ...prev, invoice_url: dataUrl }));
-        } else {
-          setPurchaseForm((prev) => ({ ...prev, invoice_url: dataUrl }));
-        }
+        assignUrl(dataUrl);
         showToast('✓ Factura en PDF adjuntada correctamente');
       };
       reader.readAsDataURL(file);
@@ -2280,11 +2395,7 @@ export default function AdminInventario() {
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, width, height);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.75);
-          if (isEdit) {
-            setEditPurchaseForm((prev) => ({ ...prev, invoice_url: dataUrl }));
-          } else {
-            setPurchaseForm((prev) => ({ ...prev, invoice_url: dataUrl }));
-          }
+          assignUrl(dataUrl);
           showToast('✓ Foto de factura adjuntada y optimizada');
         };
         img.src = event.target.result;
@@ -2293,6 +2404,226 @@ export default function AdminInventario() {
     } else {
       showToast('Formato no compatible. Por favor sube una imagen o un archivo PDF.', 'error');
       e.target.value = '';
+    }
+  };
+
+  const getDefaultPurchaseUnitForInsumo = useCallback((ins) => {
+    if (!ins) return 'unidad';
+    const base = (ins.unit || 'unidad').toLowerCase();
+    if (['gramos', 'g'].includes(base)) return 'kg';
+    if (['mililitros', 'ml'].includes(base)) return 'l';
+    return base;
+  }, []);
+
+  const openPurchaseForItems = useCallback((itemsToBuy = []) => {
+    if (!Array.isArray(itemsToBuy) || itemsToBuy.length === 0) {
+      setActiveTab('compras');
+      return;
+    }
+    const lines = itemsToBuy.map((entry, idx) => {
+      const inv = insumos.find((i) => String(i.id) === String(entry.inventory_id || entry.id)) || entry;
+      const baseUnit = (inv.unit || 'unidad').toLowerCase();
+      let pUnit = getDefaultPurchaseUnitForInsumo(inv);
+      let rawQty = Number(entry.quantity) || 1;
+      if (['gramos', 'g'].includes(baseUnit) && pUnit === 'kg' && rawQty >= 250) {
+        rawQty = Math.round((rawQty / 1000) * 100) / 100;
+      }
+      const avgBaseCost = Number(inv.average_cost) || Number(inv.unit_cost) || 0;
+      const baseUnitsQty = ['gramos', 'g'].includes(baseUnit) && pUnit === 'kg' ? rawQty * 1000 : rawQty;
+      const estTotal = avgBaseCost > 0 ? Math.round(baseUnitsQty * avgBaseCost) : '';
+
+      return {
+        key: `line_${Date.now()}_${idx}`,
+        inventory_id: String(inv.id),
+        quantity: rawQty > 0 ? rawQty : 1,
+        purchase_unit: pUnit,
+        total_cost: estTotal,
+        notes: '',
+      };
+    });
+
+    const firstSupplier = insumos.find((i) => String(i.id) === String(lines[0]?.inventory_id))?.supplier || '';
+    const sameSupplier = lines.every((ln) => {
+      const sup = insumos.find((i) => String(i.id) === String(ln.inventory_id))?.supplier || '';
+      return !sup || sup === firstSupplier;
+    });
+
+    setPurchaseMode('multi');
+    setBatchHeader((prev) => ({
+      ...prev,
+      supplier: sameSupplier && firstSupplier ? firstSupplier : prev.supplier,
+      purchase_date: getTodayColombia(),
+    }));
+    setBatchLines(lines);
+    setActiveTab('compras');
+  }, [insumos, getDefaultPurchaseUnitForInsumo]);
+
+  const handleAddBatchLine = () => {
+    setBatchLines((prev) => [
+      ...prev,
+      { key: `line_${Date.now()}_${prev.length}`, inventory_id: '', quantity: 1, purchase_unit: 'unidad', total_cost: '', notes: '' },
+    ]);
+  };
+
+  const handleUpdateBatchLine = (lineKey, field, value) => {
+    setBatchLines((prev) => prev.map((ln) => {
+      if (ln.key !== lineKey) return ln;
+      if (field === 'inventory_id') {
+        const inv = insumos.find((i) => String(i.id) === String(value));
+        const nextUnit = getDefaultPurchaseUnitForInsumo(inv);
+        if (inv?.supplier && !batchHeader.supplier) {
+          setBatchHeader((h) => (h.supplier ? h : { ...h, supplier: inv.supplier }));
+        }
+        return { ...ln, inventory_id: value, purchase_unit: nextUnit };
+      }
+      return { ...ln, [field]: value };
+    }));
+  };
+
+  const handleRemoveBatchLine = (lineKey) => {
+    setBatchLines((prev) => (prev.length <= 1 ? prev : prev.filter((ln) => ln.key !== lineKey)));
+  };
+
+  const handleSaveBatchPurchase = async (e) => {
+    e.preventDefault();
+    const validLines = batchLines.filter((ln) => ln.inventory_id && Number(ln.quantity) > 0);
+    if (validLines.length === 0) {
+      return showToast('Agrega al menos 1 insumo válido con cantidad mayor a 0', 'error');
+    }
+    const missingCost = validLines.find((ln) => ln.total_cost === '' || Number(ln.total_cost) <= 0);
+    if (missingCost) {
+      const invName = insumos.find((i) => String(i.id) === String(missingCost.inventory_id))?.name || 'un insumo';
+      return showToast(`Indica el costo total pagado para "${invName}"`, 'error');
+    }
+
+    setBusy(true);
+    try {
+      const res = await fetchAuth(`${API_URL}/admin/inventory-purchases/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supplier: batchHeader.supplier,
+          purchase_date: batchHeader.purchase_date,
+          notes: batchHeader.notes,
+          invoice_url: batchHeader.invoice_url,
+          reset_negative_stock: Boolean(batchHeader.reset_negative_stock),
+          items: validLines,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Error al registrar la factura');
+
+      showToast(`✓ Factura registrada con éxito (${data.count || validLines.length} insumos sumados al inventario)`);
+      setBatchHeader({
+        supplier: '',
+        purchase_date: getTodayColombia(),
+        notes: '',
+        invoice_url: '',
+        reset_negative_stock: true,
+      });
+      setBatchLines([
+        { key: `line_${Date.now()}_0`, inventory_id: '', quantity: 1, purchase_unit: 'unidad', total_cost: '', notes: '' },
+      ]);
+      await Promise.all([loadPurchases(), loadInsumos(), loadMovements(), loadSuppliers(), loadValuation(), loadProfitability()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVoidPurchase = async (purchase) => {
+    const reason = window.prompt(
+      `¿Anular la Compra #${purchase.id} de "${purchase.inventory_title}" (${formatCurrency(purchase.total_cost)})?\n\nEsto descontará la entrada del stock y dejará constancia en Kardex.\nEscribe el motivo:`,
+      'Compra duplicada o error de digitación'
+    );
+    if (reason === null) return;
+
+    setBusy(true);
+    try {
+      const res = await fetchAuth(`${API_URL}/admin/inventory-purchases/${purchase.id}?reason=${encodeURIComponent(reason)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'No fue posible anular la compra');
+      showToast('✓ Compra anulada y stock revertido en Kardex');
+      await Promise.all([loadPurchases(), loadInsumos(), loadMovements(), loadValuation()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteInsumo = async (item) => {
+    if (!window.confirm(`¿Eliminar el insumo "${item.name}" del catálogo de inventario?`)) return;
+    setBusy(true);
+    try {
+      const res = await fetchAuth(`${API_URL}/admin/inventory/${item.id}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'No se pudo eliminar el insumo');
+      showToast(data.message || `✓ Insumo "${item.name}" eliminado`);
+      await Promise.all([loadInsumos(), loadValuation()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickResetNegativeToZero = async (item) => {
+    const cur = Number(item.stock) || 0;
+    if (cur >= 0) return;
+    if (!window.confirm(`"${item.name}" tiene un saldo negativo de ${cur} ${item.unit}.\n¿Deseas corregirlo a 0 ahora mismo dejando registro en Kardex?`)) return;
+    setBusy(true);
+    try {
+      const res = await fetchAuth(`${API_URL}/admin/inventory-adjustments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inventory_id: item.id,
+          adjustment_type: 'CORRECCION',
+          direction: 'ADD',
+          quantity: Math.abs(cur),
+          reason: `Saneamiento de saldo negativo (${cur} -> 0 ${item.unit})`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'No se pudo corregir el saldo');
+      showToast(`✓ "${item.name}" corregido a 0 ${item.unit}`);
+      await Promise.all([loadInsumos(), loadMovements(), loadValuation()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateRecipeItemQty = async (recipeItemId) => {
+    const nextQty = Number(editingRecipeQtys[recipeItemId]);
+    if (!Number.isFinite(nextQty) || nextQty <= 0) {
+      return showToast('Ingresa una cantidad mayor a 0', 'error');
+    }
+    setBusy(true);
+    try {
+      const res = await fetchAuth(`${API_URL}/admin/recipes/${recipeItemId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quantity: nextQty }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'No se pudo actualizar la cantidad');
+      setEditingRecipeQtys((prev) => {
+        const copy = { ...prev };
+        delete copy[recipeItemId];
+        return copy;
+      });
+      showToast('✓ Dosificación actualizada en la receta');
+      await Promise.all([loadRecipes(), loadProfitability()]);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -2560,19 +2891,36 @@ export default function AdminInventario() {
   // ==========================================
   const filteredStockInsumos = useMemo(() => {
     return insumosWithStatus.filter((item) => {
-      if (stockStatusFilter !== 'ALL' && item.statusMeta.key !== stockStatusFilter) return false;
+      if (stockStatusFilter === 'negativo') {
+        if ((Number(item.stock) || 0) >= 0) return false;
+      } else if (stockStatusFilter === 'costo_cero') {
+        if ((Number(item.average_cost) || Number(item.unit_cost) || 0) > 0) return false;
+      } else if (stockStatusFilter !== 'ALL' && item.statusMeta.key !== stockStatusFilter) {
+        return false;
+      }
       if (query.trim()) {
         const q = query.toLowerCase();
         const matchName = item.name.toLowerCase().includes(q);
         const matchSku = (item.sku || '').toLowerCase().includes(q);
         const matchCat = (item.category || '').toLowerCase().includes(q);
-        return matchName || matchSku || matchCat;
+        const matchSup = (item.supplier || '').toLowerCase().includes(q);
+        return matchName || matchSku || matchCat || matchSup;
       }
       return true;
     });
   }, [insumosWithStatus, stockStatusFilter, query]);
 
-  // Totales ejecutivos y KPIs para la pestaña de Alertas
+  const negativeStockCount = useMemo(
+    () => insumos.filter((i) => (Number(i.stock) || 0) < 0 && String(i.status || 'Activo') !== 'Inactivo').length,
+    [insumos]
+  );
+
+  const zeroCostInsumosCount = useMemo(
+    () => insumos.filter((i) => (Number(i.average_cost) || Number(i.unit_cost) || 0) <= 0 && String(i.status || 'Activo') !== 'Inactivo').length,
+    [insumos]
+  );
+
+  // Totales ejecutivos y KPIs para la pestaña de Alertas (usando 0 como piso para no inflar compras con negativos viejos)
   const alertTotals = useMemo(() => {
     let criticoCount = 0;
     let bajoCount = 0;
@@ -2587,9 +2935,9 @@ export default function AdminInventario() {
       else if (key === 'critico') criticoCount++;
       else if (key === 'bajo') bajoCount++;
 
-      const stockNum = Number(item.stock) || 0;
+      const effectiveStock = Math.max(0, Number(item.stock) || 0);
       const minStockNum = Number(item.min_stock) || 0;
-      const deficit = Math.max(0, minStockNum - stockNum);
+      const deficit = Math.max(0, minStockNum - effectiveStock);
       const unitCost = Number(item.average_cost) || Number(item.cost) || Number(item.unit_cost) || 0;
       totalDeficitUnits += deficit;
       totalReplenishCost += deficit * unitCost;
@@ -2616,22 +2964,34 @@ export default function AdminInventario() {
         const matchName = item.name.toLowerCase().includes(q);
         const matchSku = (item.sku || '').toLowerCase().includes(q);
         const matchCat = (item.category || '').toLowerCase().includes(q);
-        return matchName || matchSku || matchCat;
+        const matchSup = (item.supplier || '').toLowerCase().includes(q);
+        return matchName || matchSku || matchCat || matchSup;
       }
       return true;
     }).map((item) => {
       const stockNum = Number(item.stock) || 0;
+      const effectiveStock = Math.max(0, stockNum);
       const minStockNum = Number(item.min_stock) || 0;
-      const deficit = Math.max(0, minStockNum - stockNum);
+      const deficit = Math.max(0, minStockNum - effectiveStock);
       const unitCost = Number(item.average_cost) || Number(item.cost) || Number(item.unit_cost) || 0;
       const replenishCost = deficit * unitCost;
-      const healthPct = minStockNum > 0 ? Math.min(100, Math.round((stockNum / minStockNum) * 100)) : (stockNum > 0 ? 100 : 0);
+      const healthPct = minStockNum > 0 ? Math.min(100, Math.round((effectiveStock / minStockNum) * 100)) : (effectiveStock > 0 ? 100 : 0);
+
+      let commercialHint = '';
+      const factor = Number(item.conversion_factor) || 1;
+      if (deficit > 0 && factor > 1 && item.purchase_unit) {
+        commercialHint = `${Math.ceil(deficit / factor)} ${item.purchase_unit}`;
+      } else if (deficit > 0 && ['gramos', 'g'].includes((item.unit || '').toLowerCase())) {
+        commercialHint = `${(deficit / 1000).toFixed(2)} kg`;
+      }
 
       return {
         ...item,
         stockNum,
+        effectiveStock,
         minStockNum,
         deficit,
+        commercialHint,
         unitCost,
         replenishCost,
         healthPct
@@ -2645,15 +3005,9 @@ export default function AdminInventario() {
         if (diff !== 0) return diff;
         return a.healthPct - b.healthPct;
       }
-      if (alertSortBy === 'deficit') {
-        return b.deficit - a.deficit;
-      }
-      if (alertSortBy === 'cost') {
-        return b.replenishCost - a.replenishCost;
-      }
-      if (alertSortBy === 'name') {
-        return a.name.localeCompare(b.name, 'es', { sensitivity: 'base' });
-      }
+      if (alertSortBy === 'deficit') return b.deficit - a.deficit;
+      if (alertSortBy === 'cost') return b.replenishCost - a.replenishCost;
+      if (alertSortBy === 'name') return a.name.localeCompare(b.name, 'es', { sensitivity: 'base' });
       return 0;
     });
   }, [insumosWithStatus, alertTabFilter, alertSearch, query, alertSortBy]);
@@ -2675,6 +3029,24 @@ export default function AdminInventario() {
     return products.find((p) => String(p.id) === String(selectedRecipeProduct));
   }, [products, selectedRecipeProduct]);
 
+  const recipeCountByProduct = useMemo(() => {
+    const map = new Map();
+    recipes.forEach((r) => {
+      const k = String(r.product_id);
+      map.set(k, (map.get(k) || 0) + 1);
+    });
+    return map;
+  }, [recipes]);
+
+  const productsMissingRecipeCount = useMemo(() => {
+    return products.filter((p) => {
+      if (String(p.status || 'Activo') !== 'Activo') return false;
+      const isSalsaExtra = String(p.category || '').toLowerCase() === 'adicionales' && /salsa/i.test(p.title || '');
+      if (isSalsaExtra) return false;
+      return (recipeCountByProduct.get(String(p.id)) || 0) === 0;
+    }).length;
+  }, [products, recipeCountByProduct]);
+
   const recipeProductCategories = useMemo(() => {
     const cats = new Set();
     products.forEach((p) => {
@@ -2684,11 +3056,15 @@ export default function AdminInventario() {
   }, [products]);
 
   const recipeFilteredProducts = useMemo(() => {
-    if (!recipeCategoryFilter || recipeCategoryFilter === 'ALL') {
-      return products;
+    let list = products;
+    if (recipeCategoryFilter && recipeCategoryFilter !== 'ALL') {
+      list = list.filter((p) => p.category === recipeCategoryFilter);
     }
-    return products.filter((p) => p.category === recipeCategoryFilter);
-  }, [products, recipeCategoryFilter]);
+    if (recipeOnlyMissing) {
+      list = list.filter((p) => (recipeCountByProduct.get(String(p.id)) || 0) === 0);
+    }
+    return list;
+  }, [products, recipeCategoryFilter, recipeOnlyMissing, recipeCountByProduct]);
 
   const copyFilteredProducts = useMemo(() => {
     let list = products.filter((p) => String(p.id) !== String(copiedRecipe?.productId));
@@ -2698,7 +3074,54 @@ export default function AdminInventario() {
     return list;
   }, [products, copiedRecipe, copyCategoryFilter]);
 
-  // Rentabilidad filtrada y KPIs
+  const batchFilteredSuppliers = useMemo(() => {
+    const input = (batchHeader.supplier || '').trim().toLowerCase();
+    const names = suppliersList.map((s) => (typeof s === 'string' ? s : s?.name || '')).filter(Boolean);
+    if (!input) return names.slice(0, 8);
+    return names.filter((s) => s.toLowerCase().includes(input)).slice(0, 8);
+  }, [batchHeader.supplier, suppliersList]);
+
+  const batchInvoiceTotal = useMemo(
+    () => batchLines.reduce((acc, ln) => acc + (Number(ln.total_cost) || 0), 0),
+    [batchLines]
+  );
+
+  // Resumen ejecutivo y paginación ligera de Kardex
+  const kardexSummary = useMemo(() => {
+    let comprasCount = 0;
+    let comprasCost = 0;
+    let ventasCount = 0;
+    let mermasCount = 0;
+    let mermasCost = 0;
+    let correccionesCount = 0;
+
+    movements.forEach((m) => {
+      const t = String(m.movement_type || '').toUpperCase();
+      const cost = Math.abs(Number(m.total_cost) || ((Number(m.quantity) || 0) * (Number(m.unit_cost) || 0)) || 0);
+      if (t === 'COMPRA') {
+        comprasCount++;
+        comprasCost += Number(m.purchase_total_cost) || cost;
+      } else if (t === 'VENTA') {
+        ventasCount++;
+      } else if (['MERMA', 'VENCIDO', 'DAÑO', 'PERDIDA', 'FALTANTE_AUDITORIA'].includes(t)) {
+        mermasCount++;
+        mermasCost += cost;
+      } else {
+        correccionesCount++;
+      }
+    });
+
+    return { comprasCount, comprasCost, ventasCount, mermasCount, mermasCost, correccionesCount };
+  }, [movements]);
+
+  const KARDEX_PAGE_SIZE = 50;
+  const totalKardexPages = Math.max(1, Math.ceil(movements.length / KARDEX_PAGE_SIZE));
+  const paginatedMovements = useMemo(() => {
+    const start = (kardexPage - 1) * KARDEX_PAGE_SIZE;
+    return movements.slice(start, start + KARDEX_PAGE_SIZE);
+  }, [movements, kardexPage]);
+
+  // Rentabilidad filtrada y KPIs (incluyendo Promo y alerta de insumos $0)
   const filteredProfitability = useMemo(() => {
     return profitability.filter((p) => {
       const title = (p.title || p.product_title || '').toLowerCase();
@@ -2713,6 +3136,8 @@ export default function AdminInventario() {
       if (profitFilter === 'WITHOUT_RECIPE' && hasRec) return false;
       if (profitFilter === 'HIGH_MARGIN' && margin < 50) return false;
       if (profitFilter === 'LOW_MARGIN' && margin >= 30) return false;
+      if (profitFilter === 'HAS_PROMO' && !p.has_discount) return false;
+      if (profitFilter === 'ZERO_COST_ING' && !(Number(p.zero_cost_ingredients_count) > 0)) return false;
 
       return true;
     });
@@ -2721,13 +3146,15 @@ export default function AdminInventario() {
   const profitStats = useMemo(() => {
     const total = profitability.length;
     const withRecipe = profitability.filter((p) => p.has_recipe || (p.ingredients_count > 0) || (p.ingredients && p.ingredients.length > 0)).length;
+    const withPromo = profitability.filter((p) => p.has_discount).length;
+    const withZeroCostIng = profitability.filter((p) => Number(p.zero_cost_ingredients_count) > 0).length;
     const totalMargin = profitability.reduce((acc, p) => acc + Number(p.margin ?? p.margin_percent ?? 0), 0);
     const avgMargin = total > 0 ? (totalMargin / total).toFixed(1) : '0.0';
     const totalCost = profitability.reduce((acc, p) => acc + Number(p.cost ?? p.recipe_cost ?? 0), 0);
     const avgCost = withRecipe > 0 ? Math.round(totalCost / withRecipe) : 0;
-    return { total, withRecipe, avgMargin, avgCost };
+    return { total, withRecipe, withPromo, withZeroCostIng, avgMargin, avgCost };
   }, [profitability]);
- 
+
   const filteredTopValued = useMemo(() => {
     const list = valuationData?.top_valued || [];
     if (!valuationSearch.trim()) return list;
@@ -2740,6 +3167,13 @@ export default function AdminInventario() {
     if (!valuationSearch.trim()) return list;
     const q = valuationSearch.trim().toLowerCase();
     return list.filter((c) => (c.category || '').toLowerCase().includes(q));
+  }, [valuationData, valuationSearch]);
+
+  const filteredPriceVariations = useMemo(() => {
+    const list = valuationData?.price_variations || [];
+    if (!valuationSearch.trim()) return list;
+    const q = valuationSearch.trim().toLowerCase();
+    return list.filter((v) => (v.name || '').toLowerCase().includes(q) || (v.last_supplier || '').toLowerCase().includes(q));
   }, [valuationData, valuationSearch]);
 
   // ==========================================
@@ -2778,15 +3212,15 @@ export default function AdminInventario() {
         </div>
       </header>
       {/* TARJETAS RESUMEN INTERACTIVAS (CLICK FILTRA O CAMBIA VISTA) */}
-      <section className="product-kpi-grid" style={{ marginBottom: '24px' }}>
-        <article onClick={() => setActiveTab('insumos')} style={{ cursor: 'pointer' }}>
+      <section className="product-kpi-grid" style={{ marginBottom: '16px' }}>
+        <article onClick={() => { setActiveTab('insumos'); setStockStatusFilter('ALL'); }} style={{ cursor: 'pointer' }}>
           <Boxes size={22} />
           <div>
             <strong>{inventorySummary.total}</strong>
             <span>Total Insumos</span>
           </div>
         </article>
-        <article onClick={() => { setActiveTab('estado_stock'); setStockStatusFilter('saludable'); }} style={{ cursor: 'pointer' }}>
+        <article onClick={() => { setActiveTab('insumos'); setStockStatusFilter('saludable'); }} style={{ cursor: 'pointer' }}>
           <CheckCircle2 size={22} style={{ color: 'var(--ds-success)' }} />
           <div>
             <strong style={{ color: 'var(--ds-success)' }}>{inventorySummary.saludable}</strong>
@@ -2816,16 +3250,61 @@ export default function AdminInventario() {
         </article>
       </section>
 
-      {/* NAVEGACIÓN DE PESTAÑAS */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '24px', flexWrap: 'wrap' }}>
-        <button className={`ds-btn ds-btn-sm ${activeTab === 'estado_stock' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('estado_stock')}>
-          📦 Estado de Stock
+      {/* ALERTAS RÁPIDAS DE CALIDAD DE DATOS (SALDOS NEGATIVOS O INSUMOS EN $0) */}
+      {(negativeStockCount > 0 || zeroCostInsumosCount > 0 || productsMissingRecipeCount > 0) && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '18px' }}>
+          {negativeStockCount > 0 && (
+            <div style={{ flex: '1 1 280px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '10px 14px', borderRadius: '10px', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.35)', fontSize: '12.5px' }}>
+              <span>
+                <strong style={{ color: '#ef4444' }}>⚠️ {negativeStockCount} insumo(s) en negativo:</strong> corrígelos a 0 o haz conteo físico para no distorsionar nuevas compras.
+              </span>
+              <button
+                type="button"
+                className="ds-btn ds-btn-xs ds-btn-secondary"
+                onClick={() => { setActiveTab('insumos'); setStockStatusFilter('negativo'); }}
+              >
+                Ver negativos
+              </button>
+            </div>
+          )}
+          {zeroCostInsumosCount > 0 && (
+            <div style={{ flex: '1 1 280px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '10px 14px', borderRadius: '10px', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.35)', fontSize: '12.5px' }}>
+              <span>
+                <strong style={{ color: '#f59e0b' }}>💲 {zeroCostInsumosCount} insumo(s) con costo $0:</strong> regístrale compra para calcular el margen real de tus recetas.
+              </span>
+              <button
+                type="button"
+                className="ds-btn ds-btn-xs ds-btn-secondary"
+                onClick={() => { setActiveTab('insumos'); setStockStatusFilter('costo_cero'); }}
+              >
+                Ver costo $0
+              </button>
+            </div>
+          )}
+          {productsMissingRecipeCount > 0 && (
+            <div style={{ flex: '1 1 260px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '10px 14px', borderRadius: '10px', background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.35)', fontSize: '12.5px' }}>
+              <span>
+                <strong style={{ color: '#3b82f6' }}>🍴 {productsMissingRecipeCount} producto(s) sin receta</strong> activa en la carta.
+              </span>
+              <button
+                type="button"
+                className="ds-btn ds-btn-xs ds-btn-secondary"
+                onClick={() => { setActiveTab('recetas'); setRecipeOnlyMissing(true); }}
+              >
+                Configurar
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* NAVEGACIÓN SIMPLIFICADA A 9 PESTAÑAS PRINCIPALES */}
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '24px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <button className={`ds-btn ds-btn-sm ${activeTab === 'insumos' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('insumos')}>
+          📦 Insumos & Stock ({insumos.length})
         </button>
         <button className={`ds-btn ds-btn-sm ${activeTab === 'alertas' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('alertas')}>
-          🚨 Alertas {(inventorySummary.critico > 0 || inventorySummary.bajo > 0) ? `(${inventorySummary.critico + inventorySummary.bajo})` : ''}
-        </button>
-        <button className={`ds-btn ds-btn-sm ${activeTab === 'insumos' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('insumos')}>
-          <Boxes size={15} /> Insumos ({insumos.length})
+          🚨 Alertas {alertTotals.totalAlerts > 0 ? `(${alertTotals.totalAlerts})` : ''}
         </button>
         <button className={`ds-btn ds-btn-sm ${activeTab === 'compras' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('compras')}>
           <ShoppingCart size={15} /> Compras ({purchases.length})
@@ -2840,18 +3319,12 @@ export default function AdminInventario() {
             loadProductionPlan();
           }}
           style={activeTab === 'plan_produccion' ? { background: '#7c3aed', borderColor: '#7c3aed', color: '#fff', fontWeight: 'bold' } : {}}
-          title="Planificar requerimientos de compras según metas de producción (ej: 100 salchipapas, 100 hamburguesas, 50 perros)"
+          title="Planificar metas de venta, sobres financieros e insumos requeridos"
         >
           <Target size={15} /> Plan de Producción {planAnalysis.totalPlannedUnits > 0 ? `(${planAnalysis.totalPlannedUnits} uds)` : ''}
         </button>
-        <button className={`ds-btn ds-btn-sm ${activeTab === 'produccion' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('produccion')}>
-          <ChefHat size={15} /> Producción ({subrecipesGrouped.length})
-        </button>
-        <button className={`ds-btn ds-btn-sm ${activeTab === 'modificadores' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('modificadores')}>
-          <Layers size={15} /> Adiciones ({modifierRecipes.length})
-        </button>
         <button className={`ds-btn ds-btn-sm ${activeTab === 'conteo_fisico' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('conteo_fisico')}>
-          <CheckSquare size={15} /> Conteo Físico
+          <CheckSquare size={15} /> Conteo Físico {Object.keys(auditCounts).length > 0 ? `(${Object.keys(auditCounts).length})` : ''}
         </button>
         <button className={`ds-btn ds-btn-sm ${activeTab === 'proveedores' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('proveedores')}>
           <Building2 size={15} /> Proveedores ({suppliersList.length})
@@ -2859,27 +3332,47 @@ export default function AdminInventario() {
         <button className={`ds-btn ds-btn-sm ${activeTab === 'kardex' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('kardex')}>
           <Archive size={15} /> Kardex ({movements.length})
         </button>
-        <button className={`ds-btn ds-btn-sm ${activeTab === 'valoracion' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('valoracion')}>
-          <BarChart3 size={15} /> Valoración & KPIs
+        <button
+          className={`ds-btn ds-btn-sm ${activeTab === 'rentabilidad' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
+          onClick={() => setActiveTab('rentabilidad')}
+        >
+          <TrendingUp size={15} /> Rentabilidad & Valoración
         </button>
-        <button className={`ds-btn ds-btn-sm ${activeTab === 'rentabilidad' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('rentabilidad')}>
-          <TrendingUp size={15} /> Rentabilidad
+
+        <button
+          type="button"
+          className="ds-btn ds-btn-ghost ds-btn-sm"
+          style={{ marginLeft: 'auto', fontSize: '11.5px', color: 'var(--ds-text-muted)' }}
+          onClick={() => setShowAdvancedTabs((v) => !v)}
+          title="Mostrar u ocultar sub-recetas de cocina y reglas manuales de adiciones"
+        >
+          <SlidersHorizontal size={13} /> {showAdvancedTabs ? 'Ocultar Avanzado' : 'Avanzado'}
         </button>
+        {showAdvancedTabs && (
+          <>
+            <button className={`ds-btn ds-btn-sm ${activeTab === 'produccion' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('produccion')}>
+              <ChefHat size={14} /> Sub-recetas ({subrecipesGrouped.length})
+            </button>
+            <button className={`ds-btn ds-btn-sm ${activeTab === 'modificadores' ? 'ds-btn-primary' : 'ds-btn-secondary'}`} onClick={() => setActiveTab('modificadores')}>
+              <Layers size={14} /> Adiciones Manuales ({modifierRecipes.length})
+            </button>
+          </>
+        )}
       </div>
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 1: ESTADO DE STOCK 🚦 */}
+      {/* PESTAÑA 1 UNIFICADA: INSUMOS & ESTADO DE STOCK 📦 */}
       {/* ========================================================================= */}
-      {activeTab === 'estado_stock' && (
+      {activeTab === 'insumos' && (
         <div className="space-y-4">
-          <div className="inventory-toolbar">
+          <div className="inventory-toolbar" style={{ flexWrap: 'wrap', gap: '12px' }}>
             <div className="flex items-center gap-2 flex-1 max-w-md">
               <Search size={18} className="ds-text-muted" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Buscar insumo por nombre, categoría o SKU…"
+                placeholder="Buscar insumo, proveedor, categoría o SKU…"
                 className="ds-input ds-search"
               />
               {query && (
@@ -2890,7 +3383,6 @@ export default function AdminInventario() {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '13px', color: 'var(--ds-text-secondary)', marginRight: '4px' }}>Filtros:</span>
               <button
                 onClick={() => setStockStatusFilter('ALL')}
                 className={`ds-btn ds-btn-sm ${stockStatusFilter === 'ALL' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
@@ -2924,20 +3416,38 @@ export default function AdminInventario() {
               >
                 ⚫ Agotado ({inventorySummary.agotado})
               </button>
+              {negativeStockCount > 0 && (
+                <button
+                  onClick={() => setStockStatusFilter('negativo')}
+                  className={`ds-btn ds-btn-sm ${stockStatusFilter === 'negativo' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
+                  style={stockStatusFilter !== 'negativo' ? { color: '#ef4444', borderColor: 'rgba(239,68,68,0.4)' } : {}}
+                >
+                  ⚠️ Negativos ({negativeStockCount})
+                </button>
+              )}
+              <button onClick={() => handleOpenAdjust()} className="ds-btn ds-btn-secondary ds-btn-sm">
+                <AlertTriangle size={14} />
+                <span>Merma / Ajuste</span>
+              </button>
+              <button onClick={() => handleOpenInsumo()} className="ds-btn ds-btn-primary ds-btn-sm">
+                <Plus size={15} />
+                <span>Nuevo Insumo</span>
+              </button>
             </div>
           </div>
 
           <div className="ds-card">
             <div className="overflow-x-auto">
               <table className="ds-table">
-                <thead className=" ds-text-secondary font-bold uppercase text-xs tracking-wider border-b ">
+                <thead className="ds-text-secondary font-bold uppercase text-xs tracking-wider border-b">
                   <tr>
-                    <th className="py-3.5 px-4">Estado</th>
-                    <th className="py-3.5 px-4">Insumo</th>
-                    <th className="py-3.5 px-4 text-right">Stock Actual</th>
-                    <th className="py-3.5 px-4">Unidad</th>
-                    <th className="py-3.5 px-4 text-right">Stock Mínimo</th>
-                    <th className="py-3.5 px-4 text-center">Acciones</th>
+                    <th className="py-3.5 px-3">Estado</th>
+                    <th className="py-3.5 px-3">Insumo & Proveedor</th>
+                    <th className="py-3.5 px-3 text-right">Stock Actual</th>
+                    <th className="py-3.5 px-3 text-right">Stock Mínimo</th>
+                    <th className="py-3.5 px-3 text-right">Autonomía Est.</th>
+                    <th className="py-3.5 px-3 text-right">Costo Promedio</th>
+                    <th className="py-3.5 px-3 text-center">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 font-medium">
@@ -2945,58 +3455,111 @@ export default function AdminInventario() {
                     const status = item.statusMeta;
                     const stockNum = Number(item.stock) || 0;
                     const minStockNum = Number(item.min_stock) || 0;
+                    const avgCost = Number(item.average_cost) || Number(item.unit_cost) || 0;
+                    const daysLeft = item.estimated_days_left !== null && item.estimated_days_left !== undefined
+                      ? Number(item.estimated_days_left)
+                      : null;
+                    const isInactive = String(item.status || 'Activo') === 'Inactivo';
 
                     return (
-                      <tr key={item.id} className="hover: transition-colors">
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <span className={`ds-badge ${status.badgeClass}`} style={{ fontSize: '12px', padding: '4px 10px', gap: '6px' }}>
-                            <span>{status.symbol}</span>
-                            <span>{status.label}</span>
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="font-bold ">{item.name}</div>
-                          <div className="text-xs ds-text-muted">
-                            {item.category || 'General'} {item.sku ? `· SKU: ${item.sku}` : ''}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-black ">
-                          {stockNum.toLocaleString('es-CO')}
-                        </td>
-                        <td className="py-3.5 px-4 ds-text-secondary capitalize">
-                          {item.unit || 'unidad'}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          {minStockNum > 0 ? (
-                            <span className="font-semibold text-neutral-700">
-                              {minStockNum.toLocaleString('es-CO')} {item.unit}
-                            </span>
+                      <tr key={item.id} style={isInactive ? { opacity: 0.55 } : undefined}>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {isInactive ? (
+                            <span className="ds-badge ds-badge-neutral" style={{ fontSize: '11.5px' }}>Inactivo</span>
                           ) : (
-                            <span className="text-xs ds-text-muted italic">Sin alerta configurada</span>
+                            <span className={`ds-badge ${status.badgeClass}`} style={{ fontSize: '12px', padding: '4px 10px', gap: '6px' }}>
+                              <span>{status.symbol}</span>
+                              <span>{stockNum < 0 ? 'Negativo' : status.label}</span>
+                            </span>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
+                        <td className="py-3 px-3">
+                          <div className="font-bold">{item.name}</div>
+                          <div className="text-xs ds-text-muted" style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
+                            <span>{item.category || 'General'}</span>
+                            {item.sku ? <span>· {item.sku}</span> : null}
+                            {item.supplier ? (
+                              <span style={{ color: 'var(--ds-primary)', fontWeight: 600 }}>· {item.supplier}</span>
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 text-right font-black" style={stockNum < 0 ? { color: '#ef4444' } : undefined}>
+                          <div>{stockNum.toLocaleString('es-CO')} <span className="text-xs font-normal ds-text-secondary">{item.unit || 'unidad'}</span></div>
+                          {stockNum < 0 && (
                             <button
-                              onClick={() => handleOpenMinStockModal(item)}
-                              className="ds-btn ds-btn-secondary ds-btn-sm"
-                              title="Configurar stock mínimo"
+                              type="button"
+                              onClick={() => handleQuickResetNegativeToZero(item)}
+                              style={{ marginTop: '3px', fontSize: '10.5px', padding: '1px 6px', borderRadius: '5px', border: '1px solid rgba(239,68,68,0.4)', background: 'rgba(239,68,68,0.12)', color: '#ef4444', fontWeight: 700, cursor: 'pointer' }}
+                              title="Llevar saldo negativo a 0 dejando registro en Kardex"
                             >
-                              Configurar Mínimo
+                              Corregir a 0
                             </button>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenMinStockModal(item)}
+                            className="ds-btn ds-btn-ghost ds-btn-xs"
+                            title="Clic para ajustar stock mínimo"
+                            style={{ fontWeight: 700 }}
+                          >
+                            {minStockNum > 0 ? `${minStockNum.toLocaleString('es-CO')} ${item.unit}` : 'Configurar'}
+                          </button>
+                        </td>
+                        <td className="py-3 px-3 text-right text-xs">
+                          {daysLeft !== null ? (
+                            <span className={`ds-badge ${daysLeft <= 2 ? 'ds-badge-danger' : daysLeft <= 5 ? 'ds-badge-warning' : 'ds-badge-success'}`}>
+                              ~{daysLeft} días
+                            </span>
+                          ) : (
+                            <span className="ds-text-muted">—</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-bold">
+                          {avgCost > 0 ? (
+                            <span className="ds-text-warning">{formatCurrency(avgCost)} / {item.unit}</span>
+                          ) : (
+                            <span className="ds-badge ds-badge-warning" title="Registra una compra para establecer su costo real">
+                              ⚠️ Costo $0
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-center">
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', flexWrap: 'wrap' }}>
                             <button
-                              onClick={() => {
-                                setPurchaseForm((prev) => ({
-                                  ...prev,
-                                  inventory_id: item.id,
-                                  purchase_unit: item.unit
-                                }));
-                                setActiveTab('compras');
-                              }}
-                              className="ds-btn ds-btn-primary ds-btn-sm"
+                              type="button"
+                              onClick={() => openPurchaseForItems([{ id: item.id, quantity: Math.max(1, minStockNum - Math.max(0, stockNum)) }])}
+                              className="ds-btn ds-btn-primary ds-btn-xs"
                               title="Comprar este insumo"
                             >
-                              Comprar
+                              <ShoppingCart size={12} /> Comprar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInsumo(item)}
+                              className="ds-btn ds-btn-secondary ds-btn-xs"
+                              title="Editar insumo"
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAdjust(item)}
+                              className="ds-btn ds-btn-secondary ds-btn-xs"
+                              style={{ color: 'var(--ds-warning)' }}
+                              title="Registrar merma o ajuste"
+                            >
+                              <AlertTriangle size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteInsumo(item)}
+                              className="ds-btn ds-btn-secondary ds-btn-xs hover:ds-btn-danger"
+                              style={{ color: '#ef4444' }}
+                              title="Eliminar o archivar insumo"
+                            >
+                              <Trash2 size={12} />
                             </button>
                           </div>
                         </td>
@@ -3006,7 +3569,7 @@ export default function AdminInventario() {
 
                   {!filteredStockInsumos.length && (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center ds-text-muted">
+                      <td colSpan={7} className="py-12 text-center ds-text-muted">
                         No se encontraron insumos con los filtros seleccionados.
                       </td>
                     </tr>
@@ -3019,18 +3582,18 @@ export default function AdminInventario() {
       )}
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 2: ALERTAS DE INVENTARIO 🚨 (DISEÑO UNIFICADO CON TODAS LAS PESTAÑAS) */}
+      {/* PESTAÑA 2: ALERTAS DE INVENTARIO 🚨 */}
       {/* ========================================================================= */}
       {activeTab === 'alertas' && (
         <div className="space-y-4">
-          <div className="inventory-toolbar">
+          <div className="inventory-toolbar" style={{ flexWrap: 'wrap', gap: '10px' }}>
             <div className="flex items-center gap-2 flex-1 max-w-md">
               <Search size={18} className="ds-text-muted" />
               <input
                 type="text"
                 value={alertSearch}
                 onChange={(e) => setAlertSearch(e.target.value)}
-                placeholder="Buscar alerta por insumo, categoría o SKU…"
+                placeholder="Buscar alerta por insumo, proveedor o SKU…"
                 className="ds-input ds-search"
               />
               {alertSearch && (
@@ -3041,7 +3604,6 @@ export default function AdminInventario() {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '13px', color: 'var(--ds-text-secondary)', marginRight: '4px' }}>Filtros:</span>
               <button
                 onClick={() => setAlertTabFilter('ALL')}
                 className={`ds-btn ds-btn-sm ${alertTabFilter === 'ALL' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
@@ -3068,6 +3630,17 @@ export default function AdminInventario() {
               >
                 ⚫ Agotados ({alertTotals.agotadoCount})
               </button>
+              {alertInsumos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openPurchaseForItems(alertInsumos.map((it) => ({ id: it.id, quantity: it.deficit > 0 ? it.deficit : (it.minStockNum || 1) })))}
+                  className="ds-btn ds-btn-primary ds-btn-sm"
+                  title="Cargar todos los insumos en alerta en una sola factura multi-insumo"
+                >
+                  <ShoppingCart size={14} />
+                  <span>Cargar en Factura ({alertInsumos.length})</span>
+                </button>
+              )}
               <button
                 onClick={() => handleOpenWhatsAppModal()}
                 className="ds-btn ds-btn-sm"
@@ -3086,11 +3659,10 @@ export default function AdminInventario() {
                 <thead className="ds-text-secondary font-bold uppercase text-xs tracking-wider border-b">
                   <tr>
                     <th className="py-3.5 px-4">Estado</th>
-                    <th className="py-3.5 px-4">Insumo</th>
+                    <th className="py-3.5 px-4">Insumo & Proveedor</th>
                     <th className="py-3.5 px-4 text-right">Stock Actual</th>
-                    <th className="py-3.5 px-4">Unidad</th>
                     <th className="py-3.5 px-4 text-right">Stock Mínimo</th>
-                    <th className="py-3.5 px-4 text-right">Déficit</th>
+                    <th className="py-3.5 px-4 text-right">Faltante Real (Piso 0)</th>
                     <th className="py-3.5 px-4 text-right">Inversión Estimada</th>
                     <th className="py-3.5 px-4 text-center">Acciones</th>
                   </tr>
@@ -3098,14 +3670,8 @@ export default function AdminInventario() {
                 <tbody className="divide-y divide-neutral-100 font-medium">
                   {alertInsumos.map((item) => {
                     const status = item.statusMeta;
-                    const stockNum = Number(item.stock) || 0;
-                    const minStockNum = Number(item.min_stock) || 0;
-                    const deficit = Math.max(0, minStockNum - stockNum);
-                    const unitCost = Number(item.average_cost) || Number(item.cost) || Number(item.unit_cost) || 0;
-                    const replenishCost = deficit * unitCost;
-
                     return (
-                      <tr key={item.id} className="hover: transition-colors">
+                      <tr key={item.id}>
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <span className={`ds-badge ${status.badgeClass}`} style={{ fontSize: '12px', padding: '4px 10px', gap: '6px' }}>
                             <span>{status.symbol}</span>
@@ -3115,29 +3681,34 @@ export default function AdminInventario() {
                         <td className="py-3.5 px-4">
                           <div className="font-bold">{item.name}</div>
                           <div className="text-xs ds-text-muted">
-                            {item.category || 'General'} {item.sku ? `· SKU: ${item.sku}` : ''}
+                            {item.supplier ? <strong style={{ color: 'var(--ds-primary)' }}>{item.supplier}</strong> : (item.category || 'General')}
+                            {item.sku ? ` · ${item.sku}` : ''}
                           </div>
                         </td>
-                        <td className="py-3.5 px-4 text-right font-black" style={{ color: status.key === 'agotado' ? 'var(--ds-text-muted)' : status.key === 'critico' ? 'var(--ds-danger)' : 'var(--ds-warning)' }}>
-                          {stockNum.toLocaleString('es-CO')}
-                        </td>
-                        <td className="py-3.5 px-4 ds-text-secondary capitalize">
-                          {item.unit || 'unidad'}
+                        <td className="py-3.5 px-4 text-right font-black" style={{ color: item.stockNum < 0 ? '#ef4444' : status.key === 'agotado' ? 'var(--ds-text-muted)' : status.key === 'critico' ? 'var(--ds-danger)' : 'var(--ds-warning)' }}>
+                          {item.stockNum.toLocaleString('es-CO')} {item.unit}
                         </td>
                         <td className="py-3.5 px-4 text-right font-semibold text-neutral-300">
-                          {minStockNum > 0 ? `${minStockNum.toLocaleString('es-CO')} ${item.unit}` : '—'}
+                          {item.minStockNum > 0 ? `${item.minStockNum.toLocaleString('es-CO')} ${item.unit}` : '—'}
                         </td>
                         <td className="py-3.5 px-4 text-right">
-                          {deficit > 0 ? (
-                            <span className="ds-badge ds-badge-danger" style={{ fontSize: '11px', fontWeight: 800 }}>
-                              -{deficit.toLocaleString('es-CO')} {item.unit}
-                            </span>
+                          {item.deficit > 0 ? (
+                            <div>
+                              <span className="ds-badge ds-badge-danger" style={{ fontSize: '11px', fontWeight: 800 }}>
+                                Comprar {item.deficit.toLocaleString('es-CO')} {item.unit}
+                              </span>
+                              {item.commercialHint && (
+                                <div className="text-xs ds-text-muted" style={{ marginTop: '2px' }}>
+                                  ≈ {item.commercialHint}
+                                </div>
+                              )}
+                            </div>
                           ) : (
-                            <span className="text-xs ds-text-muted">0</span>
+                            <span className="text-xs ds-text-muted">Reponer stock</span>
                           )}
                         </td>
                         <td className="py-3.5 px-4 text-right font-bold ds-text-warning">
-                          {replenishCost > 0 ? formatCurrency(replenishCost) : '—'}
+                          {item.replenishCost > 0 ? formatCurrency(item.replenishCost) : '—'}
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           <div className="flex items-center justify-center gap-1.5">
@@ -3146,18 +3717,10 @@ export default function AdminInventario() {
                               className="ds-btn ds-btn-secondary ds-btn-sm"
                               title="Configurar stock mínimo"
                             >
-                              Ajustar Mínimo
+                              Mínimo
                             </button>
                             <button
-                              onClick={() => {
-                                setPurchaseForm((prev) => ({
-                                  ...prev,
-                                  inventory_id: item.id,
-                                  purchase_unit: item.unit,
-                                  quantity: deficit > 0 ? deficit : 1
-                                }));
-                                setActiveTab('compras');
-                              }}
+                              onClick={() => openPurchaseForItems([{ id: item.id, quantity: item.deficit > 0 ? item.deficit : 1 }])}
                               className="ds-btn ds-btn-primary ds-btn-sm"
                               title="Comprar este insumo"
                             >
@@ -3172,7 +3735,7 @@ export default function AdminInventario() {
 
                   {!alertInsumos.length && (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center ds-text-muted">
+                      <td colSpan={7} className="py-12 text-center ds-text-muted">
                         No se encontraron insumos con alertas según el filtro seleccionado.
                       </td>
                     </tr>
@@ -3185,114 +3748,321 @@ export default function AdminInventario() {
       )}
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 3: INSUMOS (CATÁLOGO MAESTRO) */}
-      {/* ========================================================================= */}
-      {activeTab === 'insumos' && (
-        <div className="space-y-4">
-          <div className="inventory-toolbar">
-            <div className="flex items-center gap-2 flex-1 max-w-md">
-              <Search size={18} className="ds-text-muted" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Buscar insumo por nombre o SKU…"
-                className="ds-input ds-search"
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <button onClick={() => handleOpenAdjust()} className="ds-btn ds-btn-secondary">
-                <AlertTriangle size={16} />
-                <span>Merma / Ajuste</span>
-              </button>
-              <button onClick={() => handleOpenInsumo()} className="ds-btn ds-btn-primary">
-                <Plus size={16} />
-                <span>Nuevo Insumo</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="ds-card">
-            <div className="overflow-x-auto">
-              <table className="ds-table">
-                <thead className=" ds-text-secondary font-bold uppercase text-xs tracking-wider border-b ">
-                  <tr>
-                    <th className="py-3.5 px-4">Insumo</th>
-                    <th className="py-3.5 px-4">Categoría</th>
-                    <th className="py-3.5 px-4 text-right">Existencia</th>
-                    <th className="py-3.5 px-4">Unidad Base</th>
-                    <th className="py-3.5 px-4 text-right">Stock Mínimo</th>
-                    <th className="py-3.5 px-4 text-right">Costo Promedio</th>
-                    <th className="py-3.5 px-4 text-center">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-neutral-100 font-medium">
-                  {filteredStockInsumos.map((item) => (
-                    <tr key={item.id} className="hover: transition-colors">
-                      <td className="py-3.5 px-4">
-                        <div className="font-bold ">{item.name}</div>
-                        <div className="text-xs ds-text-muted">SKU: {item.sku || 'N/A'}</div>
-                      </td>
-                      <td className="py-3.5 px-4 ds-text-secondary">{item.category || 'General'}</td>
-                      <td className="py-3.5 px-4 text-right font-black ">
-                        {Number(item.stock).toLocaleString('es-CO')}
-                      </td>
-                      <td className="py-3.5 px-4 ds-text-secondary capitalize">{item.unit || 'unidad'}</td>
-                      <td className="py-3.5 px-4 text-right font-bold text-neutral-700">
-                        {Number(item.min_stock) > 0 ? Number(item.min_stock).toLocaleString('es-CO') : '—'}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold ds-text-warning">
-                        {formatCurrency(Number(item.average_cost) || 0)} / {item.unit}
-                      </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                          <button
-                            onClick={() => handleOpenInsumo(item)}
-                            className="ds-btn ds-btn-secondary ds-btn-sm"
-                            title="Editar datos del insumo"
-                          >
-                            <Edit3 size={14} /> Editar
-                          </button>
-                          <button
-                            onClick={() => handleOpenAdjust(item)}
-                            className="ds-btn ds-btn-secondary ds-btn-sm"
-                            style={{ color: 'var(--ds-warning)' }}
-                            title="Registrar merma o ajuste"
-                          >
-                            <AlertTriangle size={14} /> Ajuste
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {!filteredStockInsumos.length && (
-                    <tr>
-                      <td colSpan={7} className="py-12 text-center ds-text-muted">
-                        No hay insumos registrados aún.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* PESTAÑA 4: COMPRAS DE INVENTARIO (CON PROVEEDORES INTELIGENTES Y EDICIÓN) */}
+      {/* PESTAÑA 3: COMPRAS DE INVENTARIO (FACTURA MULTI-INSUMO + EDICIÓN + ANULACIÓN) */}
       {/* ========================================================================= */}
       {activeTab === 'compras' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          {/* 1. Formulario de Registro (Arriba, Espacioso y Cómodo) */}
+          {/* 1. Formulario de Registro (Modo Factura Multi-Insumo o Individual) */}
           <section className="ds-card">
-            <div className="ds-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="ds-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
               <h2 className="ds-card-title" style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
                 <ShoppingCart size={20} color="var(--ds-primary)" /> Registrar Compra de Inventario
               </h2>
-              <span className="ds-badge ds-badge-success">+ Entrada de Stock Físico</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'inline-flex', background: 'var(--ds-bg-elevated)', padding: '3px', borderRadius: '8px', border: '1px solid var(--ds-border)' }}>
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseMode('multi')}
+                    className="ds-btn ds-btn-xs"
+                    style={{
+                      background: purchaseMode === 'multi' ? 'var(--ds-primary)' : 'transparent',
+                      color: purchaseMode === 'multi' ? '#fff' : 'var(--ds-text-secondary)',
+                      border: 'none',
+                      fontWeight: 700,
+                    }}
+                  >
+                    🧾 Factura Multi-Insumo ({batchLines.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseMode('single')}
+                    className="ds-btn ds-btn-xs"
+                    style={{
+                      background: purchaseMode === 'single' ? 'var(--ds-primary)' : 'transparent',
+                      color: purchaseMode === 'single' ? '#fff' : 'var(--ds-text-secondary)',
+                      border: 'none',
+                      fontWeight: 700,
+                    }}
+                  >
+                    1 Solo Insumo
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuickInsumoModal(true)}
+                  className="ds-btn ds-btn-secondary ds-btn-xs"
+                >
+                  <Plus size={13} /> Crear Insumo Nuevo
+                </button>
+              </div>
             </div>
 
+            {purchaseMode === 'multi' ? (
+              <form onSubmit={handleSaveBatchPurchase} style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {/* Cabecera de la Factura */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                  <div className="ds-form-group" style={{ position: 'relative' }}>
+                    <label className="ds-form-label">Proveedor de la Factura</label>
+                    <input
+                      type="text"
+                      className="ds-input"
+                      placeholder="Escribe o selecciona proveedor…"
+                      value={batchHeader.supplier}
+                      onFocus={() => setBatchSupplierFocused(true)}
+                      onBlur={() => setTimeout(() => setBatchSupplierFocused(false), 220)}
+                      onChange={(e) => setBatchHeader((prev) => ({ ...prev, supplier: e.target.value }))}
+                    />
+                    {batchSupplierFocused && batchFilteredSuppliers.length > 0 && (
+                      <div className="ds-card" style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 30, maxHeight: '180px', overflowY: 'auto', marginTop: '4px', boxShadow: 'var(--ds-shadow-lg)' }}>
+                        {batchFilteredSuppliers.map((supName, idx) => (
+                          <div
+                            key={idx}
+                            onMouseDown={() => {
+                              setBatchHeader((prev) => ({ ...prev, supplier: supName }));
+                              setBatchSupplierFocused(false);
+                            }}
+                            style={{ padding: '8px 12px', fontSize: '13px', cursor: 'pointer', borderBottom: '1px solid var(--ds-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                          >
+                            <span>{supName}</span>
+                            <Check size={14} color="var(--ds-primary)" />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="ds-form-group">
+                    <label className="ds-form-label">Fecha de Factura *</label>
+                    <input
+                      type="date"
+                      className="ds-input"
+                      value={batchHeader.purchase_date}
+                      onChange={(e) => setBatchHeader((prev) => ({ ...prev, purchase_date: e.target.value }))}
+                      required
+                    />
+                  </div>
+
+                  <div className="ds-form-group">
+                    <label className="ds-form-label">N° Factura / Observación General</label>
+                    <input
+                      type="text"
+                      className="ds-input"
+                      placeholder="Ej: Factura #FE-4520"
+                      value={batchHeader.notes}
+                      onChange={(e) => setBatchHeader((prev) => ({ ...prev, notes: e.target.value }))}
+                    />
+                  </div>
+
+                  <div className="ds-form-group">
+                    <label className="ds-form-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Paperclip size={14} color="var(--ds-primary)" />
+                      <span>Factura Única (PDF o Foto)</span>
+                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <label className="ds-btn ds-btn-secondary ds-btn-sm" style={{ cursor: 'pointer', height: '38px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <Camera size={15} />
+                        <span>{batchHeader.invoice_url ? 'Cambiar' : 'Adjuntar'}</span>
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf"
+                          onChange={(e) => handleInvoiceFileUpload(e, 'batch')}
+                          style={{ display: 'none' }}
+                        />
+                      </label>
+                      {batchHeader.invoice_url && (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 10px', borderRadius: '8px', background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.35)', fontSize: '12px', color: '#10b981', fontWeight: 700 }}>
+                          <span>{batchHeader.invoice_url.startsWith('data:application/pdf') ? 'PDF listo' : 'Foto lista'}</span>
+                          <button
+                            type="button"
+                            onClick={() => setViewInvoicePurchase({ id: 'Nueva Factura', supplier: batchHeader.supplier, inventory_title: `${batchLines.length} insumos`, invoice_url: batchHeader.invoice_url })}
+                            style={{ background: 'none', border: 'none', color: 'var(--ds-primary)', cursor: 'pointer' }}
+                            title="Previsualizar factura"
+                          >
+                            <Eye size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBatchHeader((prev) => ({ ...prev, invoice_url: '' }))}
+                            style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer' }}
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tabla dinámica de líneas de compra */}
+                <div style={{ border: '1px solid var(--ds-border)', borderRadius: '10px', overflowX: 'auto' }}>
+                  <table className="ds-table" style={{ margin: 0 }}>
+                    <thead>
+                      <tr>
+                        <th style={{ minWidth: '250px' }}>Insumo *</th>
+                        <th style={{ width: '120px' }}>Cantidad *</th>
+                        <th style={{ width: '150px' }}>Unidad Compra</th>
+                        <th style={{ width: '160px' }}>Total Pagado ($) *</th>
+                        <th style={{ minWidth: '150px' }}>Ingreso a Stock</th>
+                        <th style={{ width: '50px', textAlign: 'center' }}></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {batchLines.map((ln) => {
+                        const inv = insumos.find((i) => String(i.id) === String(ln.inventory_id));
+                        const baseUnit = (inv?.unit || 'unidad').toLowerCase();
+                        const pUnit = (ln.purchase_unit || baseUnit).toLowerCase();
+                        let mult = 1;
+                        if (['gramos', 'g'].includes(baseUnit)) {
+                          if (['kg', 'kilogramos', 'kilos'].includes(pUnit)) mult = 1000;
+                          else if (['lb', 'libras'].includes(pUnit)) mult = 500;
+                        } else if (['mililitros', 'ml'].includes(baseUnit)) {
+                          if (['l', 'litros'].includes(pUnit)) mult = 1000;
+                        } else if (['unidad', 'unidades'].includes(baseUnit)) {
+                          if (['docena', 'docenas'].includes(pUnit)) mult = 12;
+                        }
+                        const convQty = (Number(ln.quantity) || 0) * mult;
+                        const curStk = Number(inv?.stock) || 0;
+
+                        return (
+                          <tr key={ln.key}>
+                            <td style={{ padding: '8px 10px' }}>
+                              <select
+                                className="ds-select ds-select-sm"
+                                value={ln.inventory_id}
+                                onChange={(e) => handleUpdateBatchLine(ln.key, 'inventory_id', e.target.value)}
+                                required
+                              >
+                                <option value="">Seleccionar insumo…</option>
+                                {insumos.filter((i) => String(i.status || 'Activo') !== 'Inactivo').map((i) => (
+                                  <option key={i.id} value={i.id}>
+                                    {i.name} (Stock: {Number(i.stock).toLocaleString('es-CO')} {i.unit})
+                                  </option>
+                                ))}
+                              </select>
+                              {inv && curStk < 0 && (
+                                <div style={{ fontSize: '11px', color: '#ef4444', marginTop: '3px', fontWeight: 600 }}>
+                                  Saldo actual negativo ({curStk} {inv.unit}) {batchHeader.reset_negative_stock ? '→ partirá desde 0' : ''}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <input
+                                type="number"
+                                step="0.001"
+                                min="0.001"
+                                className="ds-input ds-input-sm"
+                                value={ln.quantity}
+                                onChange={(e) => handleUpdateBatchLine(ln.key, 'quantity', e.target.value)}
+                                required
+                              />
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <select
+                                className="ds-select ds-select-sm"
+                                value={ln.purchase_unit}
+                                onChange={(e) => handleUpdateBatchLine(ln.key, 'purchase_unit', e.target.value)}
+                              >
+                                {baseUnit === 'gramos' ? (
+                                  <>
+                                    <option value="kg">Kilogramos (Kg)</option>
+                                    <option value="lb">Libras (Lb)</option>
+                                    <option value="gramos">Gramos (g)</option>
+                                  </>
+                                ) : baseUnit === 'mililitros' ? (
+                                  <>
+                                    <option value="l">Litros (L)</option>
+                                    <option value="mililitros">Mililitros (ml)</option>
+                                  </>
+                                ) : (
+                                  <>
+                                    <option value={inv?.unit || 'unidad'}>{inv?.unit || 'Unidad'}</option>
+                                    <option value="docena">Docena (12)</option>
+                                  </>
+                                )}
+                              </select>
+                            </td>
+                            <td style={{ padding: '8px 10px' }}>
+                              <CopMoneyInput
+                                placeholder="Ej: 85.000"
+                                className="ds-input ds-input-sm"
+                                value={ln.total_cost}
+                                allowZero={false}
+                                onValueChange={(raw) => handleUpdateBatchLine(ln.key, 'total_cost', raw)}
+                                required
+                              />
+                            </td>
+                            <td style={{ padding: '8px 10px', fontSize: '12px' }}>
+                              {inv && convQty > 0 ? (
+                                <span className="ds-badge ds-badge-success">
+                                  +{convQty.toLocaleString('es-CO')} {inv.unit}
+                                </span>
+                              ) : (
+                                <span className="ds-text-muted">—</span>
+                              )}
+                            </td>
+                            <td style={{ padding: '8px 6px', textAlign: 'center' }}>
+                              {batchLines.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveBatchLine(ln.key)}
+                                  className="ds-btn ds-btn-ghost ds-btn-xs"
+                                  style={{ color: '#ef4444' }}
+                                  title="Quitar fila"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={handleAddBatchLine}
+                      className="ds-btn ds-btn-secondary ds-btn-sm"
+                    >
+                      <Plus size={15} /> Agregar otro insumo a esta factura
+                    </button>
+
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer', color: 'var(--ds-text-secondary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={batchHeader.reset_negative_stock}
+                        onChange={(e) => setBatchHeader((prev) => ({ ...prev, reset_negative_stock: e.target.checked }))}
+                      />
+                      <span>Si un insumo estaba en negativo, reiniciar en <strong>0</strong> antes de sumar esta compra</span>
+                    </label>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+                    <div style={{ textAlign: 'right' }}>
+                      <span style={{ fontSize: '11px', color: 'var(--ds-text-muted)', textTransform: 'uppercase', fontWeight: 700, display: 'block' }}>
+                        Total Factura ({batchLines.filter((l) => l.inventory_id).length} ítems)
+                      </span>
+                      <strong style={{ fontSize: '20px', fontWeight: 900, color: 'var(--ds-warning)' }}>
+                        {formatCurrency(batchInvoiceTotal)}
+                      </strong>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="ds-btn ds-btn-primary"
+                      style={{ minWidth: '220px', height: '42px', justifyContent: 'center' }}
+                    >
+                      <CheckCircle2 size={18} />
+                      <span>Guardar Factura Completa</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
             <form onSubmit={handleSavePurchase} style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
                 {/* Insumo */}
@@ -3414,24 +4184,18 @@ export default function AdminInventario() {
 
                 <div className="ds-form-group">
                   <label className="ds-form-label">Costo Total Pagado ($) *</label>
-                  <input
-                    type="number"
-                    step="1"
-                    min="0"
-                    className="ds-input"
-                    placeholder="Ej: 75000"
+                  <CopMoneyInput
+                    placeholder="Ej: 75.000"
                     value={purchaseForm.total_cost}
-                    onChange={(e) => setPurchaseForm({ ...purchaseForm, total_cost: e.target.value })}
+                    allowZero={false}
+                    onValueChange={(raw) => setPurchaseForm({ ...purchaseForm, total_cost: raw })}
                     required
                   />
                 </div>
 
                 <div className="ds-form-group">
                   <label className="ds-form-label">Costo Unit. Factura ($)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    className="ds-input"
+                  <CopMoneyInput
                     placeholder="Calculado auto"
                     value={
                       purchaseConversionInfo?.costPerPurchaseUnit
@@ -3568,6 +4332,7 @@ export default function AdminInventario() {
                 </button>
               </div>
             </form>
+            )}
           </section>
 
           {/* 2. Historial de Compras (Con Filtros por Proveedor, Insumo, Rango de Fecha y Buscador) */}
@@ -3789,13 +4554,23 @@ export default function AdminInventario() {
                         )}
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        <button
-                          onClick={() => handleOpenEditPurchase(p)}
-                          className="ds-btn ds-btn-secondary ds-btn-sm"
-                          title="Editar compra de forma segura"
-                        >
-                          <Edit3 size={13} /> Editar
-                        </button>
+                        <div style={{ display: 'inline-flex', gap: '6px' }}>
+                          <button
+                            onClick={() => handleOpenEditPurchase(p)}
+                            className="ds-btn ds-btn-secondary ds-btn-xs"
+                            title="Editar compra de forma segura"
+                          >
+                            <Edit3 size={12} /> Editar
+                          </button>
+                          <button
+                            onClick={() => handleVoidPurchase(p)}
+                            className="ds-btn ds-btn-secondary ds-btn-xs hover:ds-btn-danger"
+                            style={{ color: '#ef4444' }}
+                            title="Anular compra y revertir stock en Kardex"
+                          >
+                            <Trash2 size={12} /> Anular
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -3837,10 +4612,28 @@ export default function AdminInventario() {
       )}
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 5: RECETAS */}
+      {/* PESTAÑA 4: RECETAS (+ ADICIONALES AUTO-SINCRONIZADOS Y EDICIÓN EN LÍNEA) */}
       {/* ========================================================================= */}
       {activeTab === 'recetas' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* Aviso de sincronización automática con Adicionales */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', padding: '10px 16px', borderRadius: '10px', background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.3)', fontSize: '12.5px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <CheckCircle2 size={17} color="#10b981" />
+              <span>
+                <strong>Adicionales sincronizados automáticamente:</strong> las recetas configuradas aquí en productos de la categoría <strong>Adicionales</strong> (ej. Carne artesanal 120g, Porción de papas) se descuentan solas tanto al venderse sueltas como al añadirse de adición dentro de otro plato.
+              </span>
+            </div>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontWeight: 700, color: recipeOnlyMissing ? '#f59e0b' : 'var(--ds-text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={recipeOnlyMissing}
+                onChange={(e) => setRecipeOnlyMissing(e.target.checked)}
+              />
+              <span>⚠️ Mostrar solo productos sin receta</span>
+            </label>
+          </div>
+
           {/* Banner de Receta en Portapapeles */}
           {copiedRecipe && (
             <div style={{
@@ -3958,11 +4751,14 @@ export default function AdminInventario() {
                         ? 'No hay productos en esta categoría'
                         : 'Selecciona un producto…'}
                     </option>
-                    {recipeFilteredProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title} ({formatCurrency(p.price)})
-                      </option>
-                    ))}
+                    {recipeFilteredProducts.map((p) => {
+                      const cnt = recipeCountByProduct.get(String(p.id)) || 0;
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {cnt > 0 ? '✓ ' : '⚠️ '}{p.title} ({formatCurrency(p.price)}){cnt > 0 ? ` · ${cnt} ing.` : ' · SIN RECETA'}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -4086,13 +4882,53 @@ export default function AdminInventario() {
                         {activeRecipeItems.map((item) => {
                           const unitCost = Number(item.inventory_average_cost) || 0;
                           const qty = Number(item.quantity) || 0;
-                          const portionCost = unitCost * qty;
+                          const draftQty = editingRecipeQtys[item.id];
+                          const isEditingQty = draftQty !== undefined && Number(draftQty) !== qty;
+                          const effectiveQty = draftQty !== undefined && draftQty !== '' ? Number(draftQty) : qty;
+                          const portionCost = unitCost * (Number.isFinite(effectiveQty) ? effectiveQty : qty);
 
                           return (
                             <tr key={item.id}>
-                              <td><strong>{item.inventory_title}</strong></td>
+                              <td>
+                                <strong>{item.inventory_title}</strong>
+                                {unitCost <= 0 && (
+                                  <span className="ds-badge ds-badge-warning" style={{ marginLeft: '8px', fontSize: '10.5px' }} title="Este insumo tiene costo $0 en inventario">
+                                    ⚠️ Costo $0
+                                  </span>
+                                )}
+                              </td>
                               <td style={{ textAlign: 'right', fontWeight: '700' }}>
-                                {qty} {item.inventory_unit}
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  <input
+                                    type="number"
+                                    step="0.001"
+                                    min="0.001"
+                                    className="ds-input ds-input-sm"
+                                    style={{ width: '90px', textAlign: 'right', fontWeight: 800 }}
+                                    value={draftQty !== undefined ? draftQty : qty}
+                                    onChange={(e) => setEditingRecipeQtys((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        handleUpdateRecipeItemQty(item.id);
+                                      }
+                                    }}
+                                  />
+                                  <span style={{ fontSize: '12px', color: 'var(--ds-text-secondary)', minWidth: '48px', textAlign: 'left' }}>
+                                    {item.inventory_unit}
+                                  </span>
+                                  {isEditingQty && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateRecipeItemQty(item.id)}
+                                      className="ds-btn ds-btn-primary ds-btn-xs"
+                                      style={{ background: '#16a34a', borderColor: '#16a34a' }}
+                                      title="Guardar nueva cantidad"
+                                    >
+                                      <Check size={13} />
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td style={{ textAlign: 'right', color: 'var(--ds-text-muted)' }}>
                                 {formatCurrency(unitCost)} / {item.inventory_unit}
@@ -4172,10 +5008,34 @@ export default function AdminInventario() {
       )}
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 6: KARDEX / MOVIMIENTOS POTENCIADO (CON ORIGEN Y MODAL) */}
+      {/* PESTAÑA 8: KARDEX / MOVIMIENTOS POTENCIADO (RESUMEN VENTAS VS PÉRDIDAS + PAGINACIÓN) */}
       {/* ========================================================================= */}
       {activeTab === 'kardex' && (
         <div className="space-y-4">
+          {/* Tarjetas Resumen de Kardex */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' }}>
+            <div className="ds-card" style={{ padding: '14px 16px', borderLeft: '4px solid #10b981' }}>
+              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--ds-text-muted)', textTransform: 'uppercase' }}>Entradas por Compras</span>
+              <div style={{ fontSize: '19px', fontWeight: 900, color: '#10b981', marginTop: '3px' }}>{kardexSummary.comprasCount} mov.</div>
+              <div style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>{formatCurrency(kardexSummary.comprasCost)} ingresados</div>
+            </div>
+            <div className="ds-card" style={{ padding: '14px 16px', borderLeft: '4px solid #3b82f6' }}>
+              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--ds-text-muted)', textTransform: 'uppercase' }}>Salidas por Ventas</span>
+              <div style={{ fontSize: '19px', fontWeight: 900, color: '#3b82f6', marginTop: '3px' }}>{kardexSummary.ventasCount} descargas</div>
+              <div style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>Consumo automático por recetas</div>
+            </div>
+            <div className="ds-card" style={{ padding: '14px 16px', borderLeft: '4px solid #ef4444' }}>
+              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--ds-text-muted)', textTransform: 'uppercase' }}>Mermas & Faltantes Conteo</span>
+              <div style={{ fontSize: '19px', fontWeight: 900, color: '#ef4444', marginTop: '3px' }}>{kardexSummary.mermasCount} eventos</div>
+              <div style={{ fontSize: '12px', color: '#ef4444', fontWeight: 600 }}>Impacto: {formatCurrency(kardexSummary.mermasCost)}</div>
+            </div>
+            <div className="ds-card" style={{ padding: '14px 16px', borderLeft: '4px solid #f59e0b' }}>
+              <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--ds-text-muted)', textTransform: 'uppercase' }}>Correcciones & Ajustes</span>
+              <div style={{ fontSize: '19px', fontWeight: 900, color: '#f59e0b', marginTop: '3px' }}>{kardexSummary.correccionesCount} ajustes</div>
+              <div style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>Saneamientos y devoluciones</div>
+            </div>
+          </div>
+
           {/* Filtros avanzados del Kardex */}
           <section className="ds-card" style={{ padding: '16px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', alignItems: 'end' }}>
@@ -4277,9 +5137,26 @@ export default function AdminInventario() {
           </section>
 
           <div className="ds-card">
-            <div className="p-4 border-b  flex items-center justify-between text-xs ds-text-muted font-bold">
-              <span>{movements.length} movimientos encontrados</span>
-              <span className="ds-text-muted">Haz clic en cualquier fila para ver el detalle completo</span>
+            <div className="p-4 border-b flex items-center justify-between text-xs ds-text-muted font-bold" style={{ flexWrap: 'wrap', gap: '10px' }}>
+              <span>{movements.length} movimientos encontrados (Página {kardexPage} de {totalKardexPages})</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={kardexPage <= 1}
+                  onClick={() => setKardexPage((p) => Math.max(1, p - 1))}
+                  className="ds-btn ds-btn-secondary ds-btn-xs"
+                >
+                  ← Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={kardexPage >= totalKardexPages}
+                  onClick={() => setKardexPage((p) => Math.min(totalKardexPages, p + 1))}
+                  className="ds-btn ds-btn-secondary ds-btn-xs"
+                >
+                  Siguiente →
+                </button>
+              </div>
             </div>
 
             <div className="ds-table-container">
@@ -4296,7 +5173,7 @@ export default function AdminInventario() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 font-medium">
-                  {movements.map((m) => {
+                  {paginatedMovements.map((m) => {
                     const qty = Number(m.quantity) || 0;
                     const isPositive = qty > 0;
                     const isNegative = qty < 0;
@@ -4372,9 +5249,32 @@ export default function AdminInventario() {
       )}
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 7: RENTABILIDAD DE PRODUCTOS */}
+      {/* SELECTOR DE SUB-VISTA DENTRO DE RENTABILIDAD & VALORACIÓN */}
       {/* ========================================================================= */}
       {activeTab === 'rentabilidad' && (
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setProfitSubView('rentabilidad')}
+            className={`ds-btn ds-btn-sm ${profitSubView === 'rentabilidad' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
+          >
+            <TrendingUp size={15} /> Rentabilidad de la Carta & Promos ({profitability.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfitSubView('valoracion')}
+            className={`ds-btn ds-btn-sm ${profitSubView === 'valoracion' ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
+          >
+            <BarChart3 size={15} /> Valoración en Bodega & Inflación de Insumos
+            {filteredPriceVariations.length > 0 ? ` (${filteredPriceVariations.length} cambios)` : ''}
+          </button>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* SUB-VISTA A: RENTABILIDAD DE PRODUCTOS (CON PROMOS Y SIMULADOR) */}
+      {/* ========================================================================= */}
+      {activeTab === 'rentabilidad' && profitSubView === 'rentabilidad' && (
         <div className="ds-form-stack" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Header & Subtítulo */}
           <div className="ds-card" style={{ padding: '20px' }}>
@@ -4382,10 +5282,10 @@ export default function AdminInventario() {
               <div>
                 <h2 className="ds-card-title" style={{ fontSize: '18px', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
                   <TrendingUp size={20} style={{ color: 'var(--ds-primary)' }} />
-                  <span>Rentabilidad de la Carta</span>
+                  <span>Rentabilidad de la Carta (Precio Normal vs. Descuento/Promo)</span>
                 </h2>
                 <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--ds-text-secondary)' }}>
-                  Comparativa detallada entre precio de venta, costo de receta técnica y margen bruto por porción
+                  Comparativa real entre precio normal, precio en promoción activa, costo de receta y simulador rápido de precios
                 </p>
               </div>
               <button 
@@ -4400,7 +5300,7 @@ export default function AdminInventario() {
             </div>
 
             {/* Micro-KPIs de Rentabilidad */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginTop: '16px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px', marginTop: '16px' }}>
               <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: '8px', border: '1px solid var(--ds-border-subtle)' }}>
                 <span style={{ fontSize: '11px', color: 'var(--ds-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Total Productos</span>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--ds-text-primary)', marginTop: '2px' }}>{profitStats.total}</div>
@@ -4408,6 +5308,10 @@ export default function AdminInventario() {
               <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: '8px', border: '1px solid var(--ds-border-subtle)' }}>
                 <span style={{ fontSize: '11px', color: 'var(--ds-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Con Receta Técnica</span>
                 <div style={{ fontSize: '18px', fontWeight: 800, color: 'var(--ds-success)', marginTop: '2px' }}>{profitStats.withRecipe} / {profitStats.total}</div>
+              </div>
+              <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: '8px', border: '1px solid var(--ds-border-subtle)' }}>
+                <span style={{ fontSize: '11px', color: 'var(--ds-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>En Promo Activa</span>
+                <div style={{ fontSize: '18px', fontWeight: 800, color: '#8b5cf6', marginTop: '2px' }}>{profitStats.withPromo}</div>
               </div>
               <div style={{ padding: '12px', background: 'rgba(255, 255, 255, 0.02)', borderRadius: '8px', border: '1px solid var(--ds-border-subtle)' }}>
                 <span style={{ fontSize: '11px', color: 'var(--ds-text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Costo Promedio Receta</span>
@@ -4431,7 +5335,7 @@ export default function AdminInventario() {
                     type="text"
                     value={profitSearch}
                     onChange={(e) => setProfitSearch(e.target.value)}
-                    placeholder="Ej: Combo 1, Hamburguesa, Postre…"
+                    placeholder="Ej: Combo 1, Hamburguesa, Salchipapa…"
                     className="ds-search-input ds-input"
                   />
                   {profitSearch && (
@@ -4443,13 +5347,15 @@ export default function AdminInventario() {
               </div>
 
               <div className="ds-form-group">
-                <label className="ds-form-label">Filtrar por Estado o Margen</label>
+                <label className="ds-form-label">Filtrar por Estado, Promo o Margen</label>
                 <select
                   className="ds-select"
                   value={profitFilter}
                   onChange={(e) => setProfitFilter(e.target.value)}
                 >
                   <option value="ALL">Todos los productos ({profitability.length})</option>
+                  <option value="HAS_PROMO">🏷️ Con Descuento / Promo Activa ({profitStats.withPromo})</option>
+                  <option value="ZERO_COST_ING">⚠️ Con Insumo en $0 en su receta ({profitStats.withZeroCostIng})</option>
                   <option value="WITH_RECIPE">Con Receta Técnica Configurada</option>
                   <option value="WITHOUT_RECIPE">Sin Receta (Costo $0)</option>
                   <option value="HIGH_MARGIN">Margen Alto (≥ 50%)</option>
@@ -4518,29 +5424,55 @@ export default function AdminInventario() {
                           >
                             <td>
                               <strong style={{ color: 'var(--ds-text-primary)', fontSize: '13px' }}>{title}</strong>
+                              {p.has_discount && (
+                                <span className="ds-badge" style={{ marginLeft: '6px', background: 'rgba(139,92,246,0.16)', color: '#a78bfa', fontSize: '10px', fontWeight: 800 }}>
+                                  -{p.discount_percent}% PROMO
+                                </span>
+                              )}
                             </td>
                             <td>
                               <span style={{ color: 'var(--ds-text-secondary)', fontSize: '13px' }}>{category}</span>
                             </td>
                             <td>
-                              {hasRecipe ? (
-                                <span className="ds-badge ds-badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                  <Check size={11} /> {p.ingredients_count || ingredients.length} insumo{(p.ingredients_count || ingredients.length) !== 1 ? 's' : ''}
-                                </span>
-                              ) : (
-                                <span className="ds-badge ds-badge-neutral" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                  <AlertCircle size={11} /> Sin receta
-                                </span>
-                              )}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                {hasRecipe ? (
+                                  <span className="ds-badge ds-badge-success" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <Check size={11} /> {p.ingredients_count || ingredients.length} insumo{(p.ingredients_count || ingredients.length) !== 1 ? 's' : ''}
+                                  </span>
+                                ) : (
+                                  <span className="ds-badge ds-badge-neutral" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <AlertCircle size={11} /> Sin receta
+                                  </span>
+                                )}
+                                {Number(p.zero_cost_ingredients_count) > 0 && (
+                                  <span className="ds-badge ds-badge-warning" style={{ fontSize: '10px' }} title="Contiene insumos cuyo costo aún está en $0">
+                                    ⚠️ {p.zero_cost_ingredients_count} en $0
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--ds-text-primary)' }}>
-                              {formatCurrency(price)}
+                              {p.has_discount && p.original_price ? (
+                                <div>
+                                  <span style={{ textDecoration: 'line-through', color: 'var(--ds-text-muted)', fontSize: '11px', marginRight: '5px' }}>
+                                    {formatCurrency(p.original_price)}
+                                  </span>
+                                  <span style={{ color: '#a78bfa' }}>{formatCurrency(price)}</span>
+                                </div>
+                              ) : (
+                                formatCurrency(price)
+                              )}
                             </td>
                             <td style={{ textAlign: 'right', fontWeight: 700, color: cost > 0 ? 'var(--ds-warning)' : 'var(--ds-text-muted)' }}>
                               {formatCurrency(cost)}
                             </td>
                             <td style={{ textAlign: 'right', fontWeight: 800, color: profit > 0 ? 'var(--ds-success)' : 'var(--ds-danger)' }}>
                               {formatCurrency(profit)}
+                              {p.has_discount && p.regular_profit !== undefined && (
+                                <div style={{ fontSize: '10.5px', color: 'var(--ds-text-muted)', fontWeight: 500 }}>
+                                  Normal: {formatCurrency(p.regular_profit)}
+                                </div>
+                              )}
                             </td>
                             <td style={{ textAlign: 'right' }}>
                               <span
@@ -4555,6 +5487,11 @@ export default function AdminInventario() {
                               >
                                 {margin.toFixed(1)}%
                               </span>
+                              {p.has_discount && p.regular_margin !== undefined && (
+                                <div style={{ fontSize: '10px', color: 'var(--ds-text-muted)', marginTop: '2px' }}>
+                                  Sin promo: {Number(p.regular_margin).toFixed(1)}%
+                                </div>
+                              )}
                             </td>
                             <td style={{ textAlign: 'center' }}>
                               <button
@@ -4670,6 +5607,46 @@ export default function AdminInventario() {
                                         </tr>
                                       </tfoot>
                                     </table>
+                                    {(() => {
+                                      const simVal = simulatedPrices[id] !== undefined ? Number(simulatedPrices[id]) : price;
+                                      const simProfit = simVal - cost;
+                                      const simMargin = simVal > 0 ? ((simProfit / simVal) * 100).toFixed(1) : '0.0';
+                                      return (
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', padding: '10px 14px', background: 'rgba(124, 58, 237, 0.08)', borderTop: '1px solid var(--ds-border-subtle)', fontSize: '12px' }}>
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                            <Calculator size={15} color="#a78bfa" />
+                                            <strong>Simulador de Precio / Promo:</strong>
+                                            <CopMoneyInput
+                                              className="ds-input ds-input-sm"
+                                              wrapperStyle={{ width: '132px' }}
+                                              style={{ fontWeight: 800 }}
+                                              value={simulatedPrices[id] !== undefined ? simulatedPrices[id] : price}
+                                              onValueChange={(raw) => setSimulatedPrices((prev) => ({ ...prev, [id]: raw }))}
+                                            />
+                                            <button
+                                              type="button"
+                                              className="ds-btn ds-btn-xs ds-btn-secondary"
+                                              onClick={() => setSimulatedPrices((prev) => ({ ...prev, [id]: Math.round(price * 0.9) }))}
+                                            >
+                                              -10%
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="ds-btn ds-btn-xs ds-btn-secondary"
+                                              onClick={() => setSimulatedPrices((prev) => ({ ...prev, [id]: price + 2000 }))}
+                                            >
+                                              +$2.000
+                                            </button>
+                                          </div>
+                                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                                            <span>Ganancia simulada: <strong style={{ color: simProfit >= 0 ? '#10b981' : '#ef4444' }}>{formatCurrency(simProfit)}</strong></span>
+                                            <span className={`ds-badge ${Number(simMargin) >= 50 ? 'ds-badge-success' : Number(simMargin) >= 30 ? 'ds-badge-warning' : 'ds-badge-danger'}`}>
+                                              {simMargin}% Margen
+                                            </span>
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
                                   </div>
                                 )}
                               </td>
@@ -4948,6 +5925,17 @@ export default function AdminInventario() {
               >
                 <Printer size={14} /> Imprimir / PDF
               </button>
+
+              {planAnalysis.deficitItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openPurchaseForItems(planAnalysis.deficitItems.map((it) => ({ id: it.insumo.id, quantity: it.deficit })))}
+                  className="ds-btn ds-btn-primary ds-btn-sm"
+                  title="Cargar todos los insumos faltantes del plan en una factura multi-insumo"
+                >
+                  <ShoppingCart size={14} /> Pasar Faltantes a Compra ({planAnalysis.deficitItems.length})
+                </button>
+              )}
 
               <button
                 type="button"
@@ -5777,7 +6765,31 @@ export default function AdminInventario() {
                 Ingresa el conteo físico real de cada insumo. El sistema calculará automáticamente las diferencias y el impacto económico para ajustar el Kardex en un solo clic.
               </p>
             </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+              {Object.keys(auditCounts).length > 0 && (
+                <span className="ds-badge ds-badge-success" style={{ fontSize: '11px' }} title="Tu borrador se guarda automáticamente en este navegador aunque recargues la página">
+                  💾 Borrador auto-guardado ({Object.keys(auditCounts).length})
+                </span>
+              )}
+              {negativeStockCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResetAllAuditNegativesToZero}
+                  className="ds-btn ds-btn-secondary ds-btn-sm"
+                  style={{ color: '#ef4444', borderColor: 'rgba(239,68,68,0.4)' }}
+                  title="Poner todos los insumos con stock negativo en 0 para sanearlos"
+                >
+                  🧹 Negativos a 0 ({negativeStockCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleFillRemainingAuditAsSystem}
+                className="ds-btn ds-btn-secondary ds-btn-sm"
+                title="Rellenar los insumos que dejaste vacíos con el stock actual del sistema"
+              >
+                ✓ Rellenar vacíos = sistema
+              </button>
               <button
                 type="button"
                 onClick={handlePrintAuditSheet}
@@ -5785,11 +6797,14 @@ export default function AdminInventario() {
                 title="Generar e imprimir planilla en blanco para que el encargado haga el conteo manual con lápiz"
                 style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '700', borderColor: '#7c3aed', color: '#7c3aed' }}
               >
-                <Printer size={16} /> Imprimir Planilla para Conteo (PDF)
+                <Printer size={16} /> Imprimir Planilla (PDF)
               </button>
               <button
                 type="button"
-                onClick={() => setAuditCounts({})}
+                onClick={() => {
+                  setAuditCounts({});
+                  setAuditNotes('');
+                }}
                 className="ds-btn ds-btn-secondary"
                 disabled={Object.keys(auditCounts).length === 0}
               >
@@ -5881,6 +6896,15 @@ export default function AdminInventario() {
                 <span style={{ fontSize: '12px', color: 'var(--ds-text-muted)' }}>
                   Mostrando {filteredAuditInsumos.length} de {insumos.length} insumos
                 </span>
+
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', cursor: 'pointer', fontWeight: 700, color: auditOnlyDiffs ? '#f59e0b' : 'var(--ds-text-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={auditOnlyDiffs}
+                    onChange={(e) => setAuditOnlyDiffs(e.target.checked)}
+                  />
+                  <span>Solo con diferencias / negativos</span>
+                </label>
               </div>
 
               <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', color: 'var(--ds-text-secondary)', userSelect: 'none' }} title="Si se desmarca, la planilla impresa saldrá sin el stock del sistema para un conteo 100% a ciegas">
@@ -6140,6 +7164,43 @@ export default function AdminInventario() {
                         </div>
                       </div>
                     </div>
+
+                    {/* Insumos que suministra + Comparador de Precios */}
+                    {Array.isArray(sup.supplied_items) && sup.supplied_items.length > 0 && (
+                      <div style={{ marginBottom: '12px' }}>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedSupplierId(expandedSupplierId === sup.id ? null : sup.id)}
+                          className="ds-btn ds-btn-secondary ds-btn-xs ds-w-full"
+                          style={{ justifyContent: 'space-between', width: '100%', fontSize: '11.5px' }}
+                        >
+                          <span>📊 Insumos & Precios ({sup.supplied_items.length})</span>
+                          <span>{expandedSupplierId === sup.id ? '▲' : '▼'}</span>
+                        </button>
+                        {expandedSupplierId === sup.id && (
+                          <div style={{ marginTop: '8px', border: '1px solid var(--ds-border)', borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '210px', overflowY: 'auto', background: 'rgba(0,0,0,0.15)' }}>
+                            {sup.supplied_items.map((si) => (
+                              <div key={si.inventory_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', gap: '8px', borderBottom: '1px dashed var(--ds-border)', paddingBottom: '4px' }}>
+                                <div style={{ minWidth: 0 }}>
+                                  <strong style={{ display: 'block', color: 'var(--ds-text-primary)' }}>{si.name}</strong>
+                                  <span style={{ fontSize: '10.5px', color: 'var(--ds-text-muted)' }}>Últ: {si.last_purchase_date}</span>
+                                </div>
+                                <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                  <div style={{ fontWeight: 700, color: 'var(--ds-warning)' }}>
+                                    {formatCurrency(si.last_unit_cost)}/{si.unit}
+                                  </div>
+                                  {si.pct_change !== null && si.pct_change !== 0 && (
+                                    <span style={{ fontSize: '10px', fontWeight: 800, color: si.pct_change > 0 ? '#ef4444' : '#10b981' }}>
+                                      {si.pct_change > 0 ? `▲ +${si.pct_change}%` : `▼ ${si.pct_change}%`} vs ant.
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', gap: '8px', borderTop: '1px solid var(--ds-border)', paddingTop: '12px' }}>
@@ -6179,9 +7240,9 @@ export default function AdminInventario() {
       )}
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 12: VALORACIÓN TOTAL & KPIS MACRO 📊 (DISEÑO UNIFICADO) */}
+      {/* SUB-VISTA B: VALORACIÓN TOTAL, KPIS MACRO & VARIACIÓN DE PRECIOS 📊 */}
       {/* ========================================================================= */}
-      {activeTab === 'valoracion' && (
+      {(activeTab === 'valoracion' || (activeTab === 'rentabilidad' && profitSubView === 'valoracion')) && (
         <div className="space-y-4">
           {/* TARJETAS RESUMEN / KPIS FINANCIEROS */}
           <section className="product-kpi-grid">
@@ -6371,7 +7432,7 @@ export default function AdminInventario() {
                         </tr>
                       );
                     })}
-                    {!filteredCategoriesValued.length && (
+                      {!filteredCategoriesValued.length && (
                       <tr>
                         <td colSpan={4} className="py-8 text-center ds-text-muted">
                           No se encontraron categorías valorizadas
@@ -6381,6 +7442,69 @@ export default function AdminInventario() {
                   </tbody>
                 </table>
               </div>
+            </div>
+          </div>
+
+          {/* DETECTOR DE INFLACIÓN / VARIACIÓN DE PRECIOS EN COMPRAS RECIENTES */}
+          <div className="ds-card">
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--ds-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <h4 style={{ margin: 0, fontSize: '15px', fontWeight: '700', color: 'var(--ds-text-primary)' }}>
+                  📈 Variación de Costos de Compra (Inflación / Ahorro por Insumo)
+                </h4>
+                <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: 'var(--ds-text-muted)' }}>
+                  Compara automáticamente el precio pagado en la última factura contra la compra inmediatamente anterior
+                </p>
+              </div>
+              <span className="ds-badge ds-badge-neutral">
+                {filteredPriceVariations.length} insumos con cambio de precio
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="ds-table">
+                <thead className="ds-text-secondary font-bold uppercase text-xs tracking-wider border-b">
+                  <tr>
+                    <th className="py-3 px-4">Insumo</th>
+                    <th className="py-3 px-4">Último Proveedor</th>
+                    <th className="py-3 px-4 text-right">Compra Anterior</th>
+                    <th className="py-3 px-4 text-right">Última Compra</th>
+                    <th className="py-3 px-4 text-right">Variación</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredPriceVariations.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-8 text-center ds-text-muted">
+                        No se detectaron variaciones significativas de precio entre las dos últimas compras de tus insumos.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredPriceVariations.map((v) => (
+                      <tr key={v.inventory_id}>
+                        <td className="py-3 px-4">
+                          <strong>{v.name}</strong>
+                          <div className="text-xs ds-text-muted">Última compra: {v.last_purchase_date}</div>
+                        </td>
+                        <td className="py-3 px-4 text-xs ds-text-secondary">{v.last_supplier}</td>
+                        <td className="py-3 px-4 text-right ds-text-muted">
+                          {formatCurrency(v.prev_unit_cost)} / {v.unit}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold ds-text-warning">
+                          {formatCurrency(v.last_unit_cost)} / {v.unit}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <span
+                            className={`ds-badge ${v.pct_change > 0 ? 'ds-badge-danger' : 'ds-badge-success'}`}
+                            style={{ fontWeight: 800 }}
+                          >
+                            {v.pct_change > 0 ? `▲ +${v.pct_change}% (Subió)` : `▼ ${v.pct_change}% (Bajó)`}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -6702,14 +7826,10 @@ export default function AdminInventario() {
                   <label className="ds-form-label" style={{ fontWeight: '600' }}>
                     Nuevo Costo Total Pagado ($) *
                   </label>
-                  <input
-                    type="number"
-                    step="1"
-                    min="0"
-                    className="ds-input"
+                  <CopMoneyInput
                     value={editPurchaseForm.total_cost}
-                    onChange={(e) => setEditPurchaseForm({ ...editPurchaseForm, total_cost: e.target.value })}
-                    placeholder="Ej: 420000"
+                    onValueChange={(raw) => setEditPurchaseForm({ ...editPurchaseForm, total_cost: raw })}
+                    placeholder="Ej: 420.000"
                     required
                   />
                 </div>

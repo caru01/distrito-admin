@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { API_URL } from '../config/api';
+import { authFetch } from '../utils/http';
 import {
   Printer, CheckCircle2, AlertTriangle, RefreshCw, Copy, Check,
   Laptop, ShieldCheck, Zap, Trash2, Clock, AlertCircle, FileText
@@ -28,14 +29,10 @@ export default function PrintersConfigTab() {
   const [generatedToken, setGeneratedToken] = useState('');
   const [copiedToken, setCopiedToken] = useState(false);
 
-  const token = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('distrito_admin_token') : '';
-
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await fetch(`${API_URL}/admin/print-config`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const res = await authFetch(`${API_URL}/admin/print-config`);
       if (res.ok) {
         const data = await res.json();
         setSettings(data.settings || {});
@@ -43,9 +40,7 @@ export default function PrintersConfigTab() {
       }
 
       // Cargar trabajos recientes
-      const jobsRes = await fetch(`${API_URL}/admin/print-jobs?limit=15`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const jobsRes = await authFetch(`${API_URL}/admin/print-jobs?limit=15`);
       if (jobsRes.ok) {
         const jobsData = await jobsRes.json();
         setRecentJobs(jobsData.jobs || []);
@@ -56,7 +51,7 @@ export default function PrintersConfigTab() {
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => {
     fetchData();
@@ -68,11 +63,10 @@ export default function PrintersConfigTab() {
     setMessage(null);
 
     try {
-      const res = await fetch(`${API_URL}/admin/print-settings`, {
+      const res = await authFetch(`${API_URL}/admin/print-settings`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify(settings)
       });
@@ -93,11 +87,10 @@ export default function PrintersConfigTab() {
 
   const handleCreateAgent = async () => {
     try {
-      const res = await fetch(`${API_URL}/admin/print-agents`, {
+      const res = await authFetch(`${API_URL}/admin/print-agents`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({ name: 'Caja Mostrador Distric House' })
       });
@@ -118,9 +111,8 @@ export default function PrintersConfigTab() {
   const handleRevokeAgent = async (agentId) => {
     if (!window.confirm('¿Seguro que deseas desvincular este Print Agent? El modo de impresión volverá al navegador.')) return;
     try {
-      const res = await fetch(`${API_URL}/admin/print-agents/${agentId}`, {
+      const res = await authFetch(`${API_URL}/admin/print-agents/${agentId}`, {
         method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
       });
       if (res.ok) {
         fetchData();
@@ -138,11 +130,10 @@ export default function PrintersConfigTab() {
     }
     setTestingRole(role);
     try {
-      const res = await fetch(`${API_URL}/admin/print-jobs/test`, {
+      const res = await authFetch(`${API_URL}/admin/print-jobs/test`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
           idempotency_key: `test:${role}:${Date.now()}`,
@@ -507,8 +498,17 @@ export default function PrintersConfigTab() {
                     <td>
                       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                         {(job.targets || []).map((t, idx) => {
-                          const isOk = t.status === 'completed_by_driver' || t.status === 'handled_by_browser' || t.status === 'spooled';
+                          const isOk = t.status === 'completed_by_driver' || t.status === 'handled_by_browser' || t.status === 'spooled' || t.status === 'unverifiable';
                           const isFail = t.status === 'failed' || t.status === 'expired';
+                          const statusLabel =
+                            t.status === 'completed_by_driver' ? 'Impreso' :
+                            t.status === 'unverifiable' ? 'Enviado al driver' :
+                            t.status === 'handled_by_browser' ? 'Navegador' :
+                            t.status === 'spooled' ? 'En cola' :
+                            t.status === 'pending' ? 'Pendiente' :
+                            t.status === 'claimed' ? 'Imprimiendo' :
+                            t.status === 'expired' ? 'Vencido' :
+                            t.status === 'failed' ? 'Error' : t.status;
                           return (
                             <span
                               key={idx}
@@ -519,9 +519,9 @@ export default function PrintersConfigTab() {
                                 fontSize: '11px',
                                 fontWeight: 600,
                               }}
-                              title={t.error_message || t.status}
+                              title={t.error_message || statusLabel}
                             >
-                              {t.printer_role === 'secondary' ? 'Cocina' : 'Caja'}: {t.status === 'completed_by_driver' ? 'Impreso' : t.status === 'handled_by_browser' ? 'Navegador' : t.status === 'spooled' ? 'En cola' : t.status === 'failed' ? 'Error' : t.status}
+                              {t.printer_role === 'secondary' ? 'Cocina' : 'Caja'}: {statusLabel}
                             </span>
                           );
                         })}

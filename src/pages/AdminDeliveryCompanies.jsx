@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { API_URL } from '../config/api';
 import { formatCurrency } from '../utils/formatters';
+import CopMoneyInput from '../components/CopMoneyInput';
 import { readApiJson } from '../utils/http';
 
 const EMPTY_COMPANY = {
@@ -456,7 +457,7 @@ export default function AdminDeliveryCompanies() {
                   </label>
                   <label className="ds-form-group">
                     <span className="ds-form-label">Tarifa predeterminada</span>
-                    <input className="ds-input" type="number" min="0" step="100" value={form.default_fee} onChange={(e) => setForm({ ...form, default_fee: Number(e.target.value) })} />
+                    <CopMoneyInput value={form.default_fee ?? 0} allowEmpty={false} onValueChange={(_, num) => setForm({ ...form, default_fee: num })} />
                   </label>
                   <label className="ds-form-group">
                     <span className="ds-form-label">Tiempo estimado (minutos)</span>

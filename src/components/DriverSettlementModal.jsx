@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import CopMoneyInput from './CopMoneyInput';
 import { 
   Bike, 
   Calendar, 
@@ -458,19 +459,12 @@ Gracias por su trabajo y compromiso.`
               <label className="ds-form-label" style={{ fontSize: '12px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <DollarSign size={14} color="#F59E0B" /> Valor por domicilio ($):
               </label>
-              <div style={{ position: 'relative' }}>
-                <span style={{ position: 'absolute', left: '12px', top: '10px', color: 'var(--ds-text-secondary)', fontWeight: 600 }}>$</span>
-                <input 
-                  type="number" 
-                  step="500"
-                  min="0"
-                  placeholder="4000"
-                  value={feePerDelivery} 
-                  onChange={e => handleFeeChange(e.target.value)}
-                  className="ds-input"
-                  style={{ height: '40px', paddingLeft: '26px', fontSize: '14px', fontWeight: 700 }}
-                />
-              </div>
+              <CopMoneyInput
+                placeholder="4.000"
+                value={feePerDelivery}
+                onValueChange={(raw) => handleFeeChange(raw)}
+                style={{ height: '40px', fontSize: '14px', fontWeight: 700 }}
+              />
             </div>
           </div>
 

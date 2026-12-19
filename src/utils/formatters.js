@@ -1,14 +1,13 @@
-const copFormatter = new Intl.NumberFormat('es-CO', {
-  style: 'currency',
-  currency: 'COP',
-  maximumFractionDigits: 0,
-});
-
 const numberFormatter = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 1 });
 
 export function formatCurrency(value) {
-  return copFormatter.format(Number(value) || 0);
+  const num = Math.round(Number(value) || 0);
+  return num < 0 ? `-$${Math.abs(num).toLocaleString('es-CO')}` : `$${num.toLocaleString('es-CO')}`;
 }
+
+export const copCurrencyFormatter = {
+  format: (value) => formatCurrency(value),
+};
 
 export function formatNumber(value) {
   return numberFormatter.format(Number(value) || 0);

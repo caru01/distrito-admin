@@ -1,16 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bike, Building2, CheckCircle, Loader2, Truck, X } from 'lucide-react';
 import { API_URL } from '../config/api';
-import { readApiJson } from '../utils/http';
-
-const authHeaders = () => ({ Authorization: `Bearer ${sessionStorage.getItem('distrito_admin_token')}` });
+import { authFetch, readApiJson } from '../utils/http';
+import CopMoneyInput from './CopMoneyInput';
 
 export default function DeliveryAssignmentModal({ order, onClose, onSuccess }) {
-  const [mode, setMode] = useState('own');
+  const initialIsExternal = String(order?.delivery_provider_type || '').startsWith('external_') || Boolean(order?.external_delivery_company_id);
+  const [mode, setMode] = useState(initialIsExternal ? 'external' : 'own');
   const [drivers, setDrivers] = useState([]);
   const [companies, setCompanies] = useState([]);
-  const [driverId, setDriverId] = useState('');
-  const [form, setForm] = useState({ companyId: '', driverName: '', driverPhone: '', vehicleId: '', externalCost: 0, etaMinutes: '', notes: '' });
+  const [driverId, setDriverId] = useState(order?.delivery_user_id ? String(order.delivery_user_id) : '');
+  const [form, setForm] = useState({
+    companyId: order?.external_delivery_company_id ? String(order.external_delivery_company_id) : '',
+    driverName: order?.external_driver_name || '',
+    driverPhone: order?.external_driver_phone || '',
+    vehicleId: order?.external_vehicle_id || '',
+    externalCost: Number(order?.external_delivery_cost || 0),
+    etaMinutes: order?.external_eta_minutes || '',
+    notes: order?.external_delivery_notes || '',
+  });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -18,8 +26,8 @@ export default function DeliveryAssignmentModal({ order, onClose, onSuccess }) {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      fetch(`${API_URL}/admin/delivery/overview`, { headers: authHeaders() }).then(readApiJson),
-      fetch(`${API_URL}/admin/delivery-companies`, { headers: authHeaders() }).then(readApiJson),
+      authFetch(`${API_URL}/admin/delivery/overview`).then(readApiJson),
+      authFetch(`${API_URL}/admin/delivery-companies`).then(readApiJson),
     ]).then(([overview, companyData]) => {
       if (cancelled) return;
       setDrivers(overview.drivers || []);
@@ -62,11 +70,11 @@ export default function DeliveryAssignmentModal({ order, onClose, onSuccess }) {
       const isOwn = mode === 'own';
       if (isOwn && !driverId) throw new Error('Selecciona un domiciliario de Distric House.');
       if (!isOwn && !form.companyId) throw new Error('Selecciona una empresa activa.');
-      const response = await fetch(
+      const response = await authFetch(
         isOwn ? `${API_URL}/admin/delivery/orders/${order.id}/assign` : `${API_URL}/admin/delivery/orders/${order.id}/assign-external`,
         {
-          method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' },
-          body: JSON.stringify(isOwn ? { userId: Number(driverId), notes: form.notes } : { ...form, companyId: Number(form.companyId), externalDriverId: form.externalDriverId || null }),
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(isOwn ? { userId: Number(driverId), notes: form.notes, allowReassign: true } : { ...form, companyId: Number(form.companyId), externalDriverId: form.externalDriverId || null }),
         },
       );
       const data = await readApiJson(response);
@@ -136,7 +144,7 @@ export default function DeliveryAssignmentModal({ order, onClose, onSuccess }) {
             <textarea className="ds-textarea" placeholder="Ej: Llevar cambio de $50.000, llamar al llegar..." value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })}/>
           </label>
         </div>
-      ) : <div className="ds-form"><div className="ds-form-grid"><label className="ds-form-group"><span className="ds-form-label">Empresa</span><select className="ds-select" required value={form.companyId} onChange={(e) => selectCompany(e.target.value)}><option value="">Seleccionar…</option>{companies.map((company) => <option key={company.id} value={company.id}>{company.name} · ${Number(company.default_fee || 0).toLocaleString('es-CO')}</option>)}</select></label><label className="ds-form-group"><span className="ds-form-label">Costo externo</span><input className="ds-input" required type="number" min="0" step="100" value={form.externalCost} onChange={(e) => setForm({ ...form, externalCost: Number(e.target.value) })}/></label>
+      ) : <div className="ds-form"><div className="ds-form-grid"><label className="ds-form-group"><span className="ds-form-label">Empresa</span><select className="ds-select" required value={form.companyId} onChange={(e) => selectCompany(e.target.value)}><option value="">Seleccionar…</option>{companies.map((company) => <option key={company.id} value={company.id}>{company.name} · ${Number(company.default_fee || 0).toLocaleString('es-CO')}</option>)}</select></label><label className="ds-form-group"><span className="ds-form-label">Costo externo</span><CopMoneyInput required value={form.externalCost ?? 0} allowEmpty={false} onValueChange={(_, num) => setForm({ ...form, externalCost: num })}/></label>
       {selectedCompany && (selectedCompany.active_drivers || []).length > 0 && (
         <label className="ds-form-group" style={{ gridColumn: '1 / -1' }}>
           <span className="ds-form-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>

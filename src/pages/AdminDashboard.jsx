@@ -10,10 +10,9 @@ import { API_URL, STOREFRONT_URL } from '../config/api';
 import { AuthContext } from '../context/AuthContext';
 import { orderStatusMeta } from '@distrito/shared-ui';
 
+import { copCurrencyFormatter as money } from '../utils/formatters';
+
 const DASHBOARD_CACHE_KEY = 'distrito_admin_dashboard_cache';
-const money = new Intl.NumberFormat('es-CO', {
-  style: 'currency', currency: 'COP', maximumFractionDigits: 0,
-});
 
 const EMPTY_DASHBOARD = {
   orders: {

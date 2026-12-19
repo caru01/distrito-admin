@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { API_URL } from '../config/api';
+import CopMoneyInput from './CopMoneyInput';
 import {
   ChefHat, Plus, Save, RefreshCw, Trash2, Edit2, CheckCircle, AlertCircle, Search, Eye, EyeOff, X
 } from 'lucide-react';
@@ -648,13 +649,10 @@ export default function AdminModoChefPanel() {
 
                 <div>
                   <label className="ds-label">Precio COP ($)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="100"
-                    className="ds-input"
+                  <CopMoneyInput
                     value={form.price}
-                    onChange={(e) => setForm({ ...form, price: e.target.value })}
+                    placeholder="Ej: 4.500"
+                    onValueChange={(raw) => setForm({ ...form, price: raw })}
                   />
                 </div>
               </div>

@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bike, Building2, Clock3, MapPin, Navigation, Package, Radio, RefreshCw, Send, Signal, SignalZero, UserCheck } from 'lucide-react';
 import { LiveDeliveryMap } from '@distrito/shared-ui';
 import { API_URL } from '../config/api';
-
-const money = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
+import { copCurrencyFormatter as money } from '../utils/formatters';
 const dateTime = (value) => value
   ? new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' }).format(new Date(value))
   : '—';

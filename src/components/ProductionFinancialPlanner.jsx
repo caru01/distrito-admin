@@ -5,6 +5,7 @@ import {
   ShieldAlert, ShoppingCart, SlidersHorizontal, Sparkles, Target, Trash2, TrendingUp
 } from 'lucide-react';
 import { formatCurrency } from '../utils/formatters';
+import CopMoneyInput from './CopMoneyInput';
 
 const FREQUENCY_OPTIONS = [
   { value: 'DIARIO', label: 'Diario (por día abierto)' },
@@ -926,15 +927,14 @@ export default function ProductionFinancialPlanner({
                           />
                         </td>
                         <td style={{ padding: '6px 10px', textAlign: 'right' }}>
-                          <input
-                            type="number"
-                            min="0"
-                            step="500"
+                          <CopMoneyInput
                             className="ds-input ds-input-sm"
                             value={row.amount === 0 ? '' : row.amount}
+                            allowZero={false}
                             placeholder="0"
-                            onChange={(e) => handleItemChange(row.id, 'amount', e.target.value === '' ? 0 : Number(e.target.value))}
-                            style={{ width: '115px', textAlign: 'right', fontWeight: '800', height: '30px' }}
+                            onValueChange={(raw, num) => handleItemChange(row.id, 'amount', raw === '' ? 0 : num)}
+                            wrapperStyle={{ width: '128px', marginLeft: 'auto' }}
+                            style={{ textAlign: 'right', fontWeight: '800', height: '30px' }}
                           />
                         </td>
                         <td style={{ padding: '6px 10px' }}>

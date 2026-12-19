@@ -1,6 +1,7 @@
 import React from 'react';
 import { Bike, Store, MapPin, Banknote, CreditCard, Wallet, AlertCircle, ChefHat, Send } from 'lucide-react';
 import { formatCurrency } from '../../utils/formatters';
+import CopMoneyInput from '../../components/CopMoneyInput';
 
 const PAYMENT_METHODS = [
   { id: 'efectivo', label: 'Efectivo', icon: Banknote },
@@ -152,14 +153,11 @@ export default function CrmOrderDelivery({
           <div className="crm-cash-box">
             <div className="ds-form-group">
               <label className="ds-form-label">¿Con cuánto paga el cliente?</label>
-              <input
-                type="number"
-                className="ds-input"
+              <CopMoneyInput
                 value={cashAmount}
-                onChange={(e) => onCashAmountChange(e.target.value)}
+                allowZero={false}
+                onValueChange={(raw) => onCashAmountChange(raw)}
                 placeholder={`Total a pagar: ${formatCurrency(orderTotal)}`}
-                min={orderTotal}
-                step="1000"
               />
             </div>
 
@@ -171,7 +169,7 @@ export default function CrmOrderDelivery({
                   </span>
                 ) : (
                   <span>
-                    ⚠️ El monto ingresado (${formatCurrency(cashNum)}) no cubre el total de {formatCurrency(orderTotal)}.
+                    ⚠️ El monto ingresado ({formatCurrency(cashNum)}) no cubre el total de {formatCurrency(orderTotal)}.
                   </span>
                 )}
               </div>
@@ -184,25 +182,21 @@ export default function CrmOrderDelivery({
             <div className="crm-split-grid">
               <div className="ds-form-group">
                 <label className="ds-form-label">Monto en Efectivo</label>
-                <input
-                  type="number"
-                  className="ds-input"
+                <CopMoneyInput
                   value={cashSplit}
-                  onChange={(e) => onCashSplitChange(e.target.value)}
-                  placeholder="Ej: 20000"
-                  step="1000"
+                  allowZero={false}
+                  onValueChange={(raw) => onCashSplitChange(raw)}
+                  placeholder="Ej: 20.000"
                 />
               </div>
 
               <div className="ds-form-group">
                 <label className="ds-form-label">Monto en Transferencia</label>
-                <input
-                  type="number"
-                  className="ds-input"
+                <CopMoneyInput
                   value={transferSplit}
-                  onChange={(e) => onTransferSplitChange(e.target.value)}
-                  placeholder="Ej: 25000"
-                  step="1000"
+                  allowZero={false}
+                  onValueChange={(raw) => onTransferSplitChange(raw)}
+                  placeholder="Ej: 25.000"
                 />
               </div>
             </div>

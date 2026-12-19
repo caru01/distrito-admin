@@ -1,6 +1,7 @@
 import { API_URL } from '../config/api';
 import React, { useState, useEffect } from 'react';
 import { Folder, Plus, Search, Package, BadgeCheck, Pencil, Trash2, ChevronLeft, ChevronRight, X, Utensils, ChevronUp, ChevronDown, GripVertical, ArrowUpDown } from 'lucide-react';
+import { smartTitleCase, smartSentenceCase } from '../utils/textFormat';
 
 const EMOJI_OPTIONS = [
   '🍔', '🍕', '🌭', '🥪', '🌮', '🌯', '🥙', '🧆', '🍟', '🥩', '🍗', '🍖', '🥓', 
@@ -69,7 +70,11 @@ export default function AdminCategorias() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}` 
         },
-        body: JSON.stringify(currentCategory)
+        body: JSON.stringify({
+          ...currentCategory,
+          name: smartTitleCase(currentCategory.name),
+          description: smartSentenceCase(currentCategory.description),
+        })
       });
       const data = await res.json();
       if (data.status === 'ok') {

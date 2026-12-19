@@ -2,6 +2,9 @@ import { API_URL } from '../config/api';
 import React, { useState, useEffect } from 'react';
 import { Plus, Trash2, Calendar, DollarSign, Tag, FileText, X, Edit3, CreditCard, Camera, Eye } from 'lucide-react';
 import PdfDocumentPreview, { isPdfSource } from '../components/PdfDocumentPreview';
+import CopMoneyInput from '../components/CopMoneyInput';
+import { copCurrencyFormatter as formatter } from '../utils/formatters';
+import { smartTitleCase } from '../utils/textFormat';
 
 // --- Fechas sin desfase de zona horaria ---
 // expense_date es un DATE (sin hora). Si se pasa por new Date()/toISOString() se interpreta
@@ -121,12 +124,6 @@ export default function AdminGastos() {
     }
   };
   
-  const formatter = new Intl.NumberFormat('es-CO', {
-    style: 'currency',
-    currency: 'COP',
-    maximumFractionDigits: 0
-  });
-
   const fetchData = async () => {
     try {
       const token = sessionStorage.getItem('distrito_admin_token');
@@ -297,7 +294,11 @@ export default function AdminGastos() {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({
+          ...formData,
+          description: smartTitleCase(formData.description),
+          provider: formData.provider ? smartTitleCase(formData.provider) : '',
+        })
       });
       const json = await res.json();
       if (json.status === 'ok') {
@@ -582,7 +583,7 @@ export default function AdminGastos() {
                         <div key={index} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                           <input type="text" className="ds-input" list={item.name && item.name.trim().length > 0 ? "item-suggestions" : undefined} placeholder="Nombre (Ej: Bombillo LED)" value={item.name} onChange={e => handleItemChange(index, 'name', e.target.value)} required style={{ flex: 2 }} />
                           <input type="number" className="ds-input" placeholder="Cant." value={item.quantity || ''} onChange={e => handleItemChange(index, 'quantity', e.target.value)} required style={{ flex: '0 0 70px' }} min="1" />
-                          <input type="number" className="ds-input" placeholder="Valor c/u ($)" value={item.price} onChange={e => handleItemChange(index, 'price', e.target.value)} required style={{ flex: 1 }} />
+                          <CopMoneyInput placeholder="Valor c/u" value={item.price} onValueChange={(raw) => handleItemChange(index, 'price', raw)} required wrapperStyle={{ flex: 1 }} />
                           <button type="button" onClick={() => handleRemoveItem(index)} className="ds-btn ds-btn-icon ds-btn-danger ds-btn-sm" style={{ padding: '6px' }}>
                             <Trash2 size={16} />
                           </button>
@@ -595,7 +596,7 @@ export default function AdminGastos() {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                   <div className="ds-form-group">
                     <label className="ds-form-label">Subtotal ($)</label>
-                    <input type="number" className="ds-input" required placeholder="Ej: 1500000" value={formData.subtotal} onChange={e => handleSubtotalChange(e.target.value)} readOnly={formData.items && formData.items.length > 0} style={{ opacity: (formData.items && formData.items.length > 0) ? 0.7 : 1 }} />
+                    <CopMoneyInput required placeholder="Ej: 150.000" value={formData.subtotal} onValueChange={(raw) => handleSubtotalChange(raw)} readOnly={Boolean(formData.items && formData.items.length > 0)} style={{ opacity: (formData.items && formData.items.length > 0) ? 0.7 : 1 }} />
                   </div>
                   <div className="ds-form-group">
                     <label className="ds-form-label">IVA (%)</label>
@@ -610,7 +611,7 @@ export default function AdminGastos() {
 
                 <div className="ds-form-group">
                   <label className="ds-form-label"><DollarSign size={16}/> Monto Total a Pagar ($)</label>
-                  <input type="number" className="ds-input" required value={formData.amount} readOnly style={{ opacity: 0.8, fontWeight: 'bold' }} />
+                  <CopMoneyInput required value={formData.amount} readOnly style={{ opacity: 0.85, fontWeight: '800' }} />
                   {formData.items && formData.items.length > 0 && <small style={{ color: '#BDBDBD', display: 'block', marginTop: '4px' }}>El subtotal se calcula basado en los ítems y el IVA se suma al total.</small>}
                 </div>
 

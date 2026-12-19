@@ -6,15 +6,15 @@ import { printTicket, dispatchPrint } from '../services/printService';
 import { buildReadyOrderWhatsAppMessage, createWhatsAppUrl, orderStatusMeta } from '@distrito/shared-ui';
 import DeliveryAssignmentModal from '../components/DeliveryAssignmentModal';
 import DriverSettlementModal from '../components/DriverSettlementModal';
-import { readApiJson } from '../utils/http';
+import OrderQuickAdjustModal from '../components/OrderQuickAdjustModal';
+import { authFetch, readApiJson } from '../utils/http';
+import { copCurrencyFormatter as formatter, formatCurrency } from '../utils/formatters';
 import {
   ShoppingCart, Plus, Search, Filter, Globe, MessageCircle, Store, Phone,
   Clock, Eye, EyeOff, Pencil, Printer, MoreVertical, CheckCircle, ChefHat, Trash2, MapPin,
   Banknote, CreditCard, Smartphone, X, ChevronLeft, ChevronRight, Zap, Minus, Wallet, User, AlertCircle, Package, Building2, Truck, Bike,
-  Volume2, VolumeX, RefreshCw, Loader2, FileText, TrendingUp, Utensils
+  Volume2, VolumeX, RefreshCw, Loader2, FileText, TrendingUp, Utensils, SlidersHorizontal, KeyRound
 } from 'lucide-react';
-
-const formatter = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', minimumFractionDigits: 0 });
 const colombiaDateKey = (value = new Date()) => {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit'
@@ -120,6 +120,10 @@ export default function AdminPedidos() {
 
   // Modal & Print State
   const [selectedOrder, setSelectedOrder] = useState(null);
+  const [quickAdjustTarget, setQuickAdjustTarget] = useState(null); // { order, focus }
+  const [onlyMissingVoucher, setOnlyMissingVoucher] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const ORDERS_PER_PAGE = 50;
   const [openMenuId, setOpenMenuId] = useState(null);
   const [openPrintMenuId, setOpenPrintMenuId] = useState(null);
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -158,9 +162,20 @@ export default function AdminPedidos() {
       const token = sessionStorage.getItem('distrito_admin_token');
       if (!token) return;
       if (!isSilent) setIsFetching(true);
-      const res = await fetch(`${API_URL}/admin/orders`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+
+      const params = new URLSearchParams();
+      if (filterDateFrom || filterDateTo) {
+        if (filterDateFrom) params.set('from', filterDateFrom);
+        if (filterDateTo) params.set('to', filterDateTo);
+        params.set('limit', '1500');
+      } else if (filterDate) {
+        params.set('date', filterDate);
+        params.set('limit', '1000');
+      } else {
+        params.set('limit', '500');
+      }
+
+      const res = await authFetch(`${API_URL}/admin/orders?${params.toString()}`);
       if (!res.ok) {
         console.warn(`[pedidos] Error al consultar pedidos: HTTP ${res.status}`);
         return;
@@ -199,33 +214,41 @@ export default function AdminPedidos() {
       setIsFetching(false);
       setLoading(false);
     }
-  }, [soundEnabled]);
+  }, [soundEnabled, filterDate, filterDateFrom, filterDateTo]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeTab, searchQuery, filterDate, filterDateFrom, filterDateTo, filterDeliveryType, filterSource, sortByValue, onlyMissingVoucher]);
 
   useEffect(() => {
     fetchOrders();
     const handleResize = () => setIsMobile(window.innerWidth < 768);
     window.addEventListener('resize', handleResize);
-
-    // Cargar mapa de equivalencia de unidades de comida por producto con persistencia en caché
-    fetch(`${API_URL}/pedidos/products`)
-      .then(r => r.json())
-      .then(d => {
-        if (d && Array.isArray(d.products)) {
-          const map = {};
-          d.products.forEach(p => {
-            if (p.id) map[String(p.id)] = Number(p.units_count ?? 1);
-            if (p.title) map[p.title.trim().toLowerCase()] = Number(p.units_count ?? 1);
-          });
-          setProductsMap(map);
-          try {
-            sessionStorage.setItem('distrito_products_map_cache', JSON.stringify(map));
-          } catch {}
-        }
-      })
-      .catch(() => {});
-
     return () => window.removeEventListener('resize', handleResize);
   }, [fetchOrders]);
+
+  useEffect(() => {
+    // Cargar mapa real de equivalencia de unidades de comida por producto
+    const applyProductsToMap = (list) => {
+      if (!Array.isArray(list) || list.length === 0) return;
+      const map = {};
+      list.forEach((p) => {
+        if (p.id) map[String(p.id)] = Number(p.units_count ?? 1);
+        if (p.title) map[p.title.trim().toLowerCase()] = Number(p.units_count ?? 1);
+      });
+      setProductsMap(map);
+      try {
+        sessionStorage.setItem('distrito_products_map_cache', JSON.stringify(map));
+      } catch {}
+    };
+
+    authFetch(`${API_URL}/admin/products`)
+      .then((r) => (r.ok ? r.json() : fetch(`${API_URL}/init`).then((r2) => r2.json())))
+      .then((d) => {
+        if (d && Array.isArray(d.products)) applyProductsToMap(d.products);
+      })
+      .catch(() => {});
+  }, []);
 
   // Polling automático de seguridad (por defecto cada 10s) y Smart Focus
   useEffect(() => {
@@ -251,7 +274,7 @@ export default function AdminPedidos() {
     };
   }, [fetchOrders, refreshInterval]);
 
-  // Canal SSE Instantáneo (0ms) con reconexión
+  // Canal SSE Instantáneo (0ms) con reconexión y renovación transparente de sesión
   useEffect(() => {
     const controller = new AbortController();
     let reconnectTimer;
@@ -259,11 +282,13 @@ export default function AdminPedidos() {
       try {
         const token = sessionStorage.getItem('distrito_admin_token');
         if (!token) return;
-        const response = await fetch(`${API_URL}/realtime/stream`, {
-          headers: { Authorization: `Bearer ${token}` },
+        const response = await authFetch(`${API_URL}/realtime/stream`, {
           signal: controller.signal,
         });
-        if (!response.ok || !response.body) return;
+        if (!response.ok || !response.body) {
+          reconnectTimer = window.setTimeout(connect, 5000);
+          return;
+        }
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -332,11 +357,10 @@ export default function AdminPedidos() {
       : current);
 
     try {
-      const res = await fetch(`${API_URL}/admin/orders/${id}`, {
+      const res = await authFetch(`${API_URL}/admin/orders/${id}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
           'Idempotency-Key': globalThis.crypto?.randomUUID?.() || `order-${id}-${Date.now()}`,
         },
         body: JSON.stringify({ status: newStatus, version: order?.version })
@@ -344,7 +368,7 @@ export default function AdminPedidos() {
       if (res.ok) {
         const data = await res.json();
         if (data.status === 'ok' && data.order) {
-          setOrders(prev => prev.map(o => o.id === id ? data.order : o));
+          setOrders(prev => prev.map(o => o.id === id ? { ...o, ...data.order } : o));
         }
         setSelectedOrder(null);
         return true;
@@ -366,11 +390,9 @@ export default function AdminPedidos() {
 
   const handleDeleteOrder = async (id) => {
     if (!window.confirm('¿Estás seguro de eliminar este pedido?')) return;
-    const token = sessionStorage.getItem('distrito_admin_token');
     try {
-      await fetch(`${API_URL}/admin/orders/${id}`, {
+      await authFetch(`${API_URL}/admin/orders/${id}`, {
         method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
       });
       fetchOrders();
     } catch (err) {
@@ -396,9 +418,9 @@ export default function AdminPedidos() {
   const handleExternalTransition = async (order, action, body = {}) => {
     setUpdatingOrderId(order.id);
     try {
-      const response = await fetch(`${API_URL}/admin/delivery/orders/${order.id}/${action}`, {
+      const response = await authFetch(`${API_URL}/admin/delivery/orders/${order.id}/${action}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionStorage.getItem('distrito_admin_token')}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       const data = await readApiJson(response);
@@ -417,7 +439,6 @@ export default function AdminPedidos() {
 
   const handleSendWhatsApp = async (phone, id, order = null) => {
     const orderData = order || orders.find(o => o.id === id);
-    const token = sessionStorage.getItem('distrito_admin_token');
 
     // Caso 1: Tiene teléfono -> usar wa.me
     if (phone && String(phone).trim()) {
@@ -435,9 +456,8 @@ export default function AdminPedidos() {
           status: orderData?.delivery_status || orderData?.status,
         });
         window.open(createWhatsAppUrl(phone, message), '_blank', 'noopener,noreferrer');
-        await fetch(`${API_URL}/admin/orders/${id}/tracking-sent`, {
+        await authFetch(`${API_URL}/admin/orders/${id}/tracking-sent`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${token}` }
         });
         setOrders(prev => prev.map(o => o.id === id ? { ...o, tracking_sent_at: new Date().toISOString() } : o));
         if (selectedOrder && selectedOrder.id === id) {
@@ -464,9 +484,9 @@ export default function AdminPedidos() {
           status: orderData?.delivery_status || orderData?.status,
         });
 
-        const res = await fetch(`${API_URL}/admin/orders/${id}/notify-whatsapp`, {
+        const res = await authFetch(`${API_URL}/admin/orders/${id}/notify-whatsapp`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message })
         });
         const data = await res.json();
@@ -492,14 +512,25 @@ export default function AdminPedidos() {
     navigate(`/admin/tomar-pedido?edit=${order.id}`);
   };
 
+  const handleOpenQuickAdjust = (order, focus = 'voucher') => {
+    setQuickAdjustTarget({ order, focus });
+  };
+
+  const handleQuickAdjustedOrder = (updatedOrder) => {
+    if (!updatedOrder) return;
+    setOrders(prev => prev.map(o => Number(o.id) === Number(updatedOrder.id) ? updatedOrder : o));
+    setSelectedOrder(cur => (cur && Number(cur.id) === Number(updatedOrder.id) ? updatedOrder : cur));
+    setToastMessage(`Pedido #${String(updatedOrder.id).padStart(4, '0')} actualizado`);
+    setTimeout(() => setToastMessage(null), 3200);
+  };
+
   const handleSendWhatsAppToDriver = async (order) => {
     if (!order) return;
-    const token = sessionStorage.getItem('distrito_admin_token');
     setSendingDriverId(order.id);
     try {
-      const res = await fetch(`${API_URL}/admin/delivery/orders/${order.id}/notify-driver`, {
+      const res = await authFetch(`${API_URL}/admin/delivery/orders/${order.id}/notify-driver`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
+        headers: { 'Content-Type': 'application/json' }
       });
       const data = await res.json();
       if (res.ok) {
@@ -532,6 +563,14 @@ export default function AdminPedidos() {
 
   const tabs = ['Todos', 'Recibidos', 'En cocina', 'Listos para despacho', 'En reparto', 'Entregados', 'Pago pendiente', 'Cancelados'];
 
+  const isTransferWithoutVoucher = useCallback((order) => {
+    if (!order || order.status === 'Cancelado') return false;
+    const pm = String(order.payment_method || '').trim().toLowerCase();
+    if (pm.includes('rappi')) return false;
+    const isTransferLike = ['transferencia', 'compartido', 'nequi', 'bancolombia', 'daviplata', 'llave', 'bre-b'].some(k => pm.includes(k));
+    return isTransferLike && !String(order.voucher_reference || '').trim();
+  }, []);
+
   // 🚀 OPTIMIZACIÓN 1: Rango de fecha memoizado para pedidos
   const ordersInDate = useMemo(() => {
     return orders.filter(o => {
@@ -551,10 +590,41 @@ export default function AdminPedidos() {
     });
   }, [orders, filterDate, filterDateFrom, filterDateTo]);
 
+  const missingVoucherCount = useMemo(
+    () => ordersInDate.filter(isTransferWithoutVoucher).length,
+    [ordersInDate, isTransferWithoutVoucher]
+  );
+
+  const tabCounts = useMemo(() => {
+    const counts = {
+      'Todos': ordersInDate.length,
+      'Recibidos': 0,
+      'En cocina': 0,
+      'Listos para despacho': 0,
+      'En reparto': 0,
+      'Entregados': 0,
+      'Pago pendiente': 0,
+      'Cancelados': 0,
+    };
+    for (let i = 0; i < ordersInDate.length; i++) {
+      const st = ordersInDate[i]?.status;
+      if (st === 'Nuevo') counts['Recibidos']++;
+      else if (st === 'En preparación') counts['En cocina']++;
+      else if (['Listo', 'Asignado externo', 'Entregado al operador externo'].includes(st)) counts['Listos para despacho']++;
+      else if (st === 'En camino') counts['En reparto']++;
+      else if (st === 'Entregado' || st === 'Completado') counts['Entregados']++;
+      else if (st === 'Pendiente Pago') counts['Pago pendiente']++;
+      else if (st === 'Cancelado') counts['Cancelados']++;
+    }
+    return counts;
+  }, [ordersInDate]);
+
   // 🚀 OPTIMIZACIÓN 2: Filtrado memoizado ultra-rápido a 60 FPS sobre el conjunto de fecha
   const filteredOrders = useMemo(() => {
     const searchLower = searchQuery.toLowerCase().trim();
     let result = ordersInDate.filter(order => {
+      if (onlyMissingVoucher && !isTransferWithoutVoucher(order)) return false;
+
       const matchesTab = activeTab === 'Todos' ||
         (activeTab === 'Recibidos' && order.status === 'Nuevo') ||
         (activeTab === 'En cocina' && order.status === 'En preparación') ||
@@ -570,6 +640,8 @@ export default function AdminPedidos() {
         String(order?.id || '').includes(searchLower) ||
         (order.customer_name && order.customer_name.toLowerCase().includes(searchLower)) ||
         (order.customer_phone && order.customer_phone.includes(searchLower)) ||
+        (order.voucher_reference && order.voucher_reference.toLowerCase().includes(searchLower)) ||
+        (order.external_company_name && order.external_company_name.toLowerCase().includes(searchLower)) ||
         (order.source && (order.source.toLowerCase().includes(searchLower) || (searchLower === 'app' && (order.source.toLowerCase().includes('mobile') || order.source.toLowerCase().includes('movil') || order.source.toLowerCase().includes('móvil'))))) ||
         (order.delivery_driver_name && order.delivery_driver_name.toLowerCase().includes(searchLower)) ||
         (order.external_driver_name && order.external_driver_name.toLowerCase().includes(searchLower)) ||
@@ -615,7 +687,15 @@ export default function AdminPedidos() {
     }
 
     return result;
-  }, [ordersInDate, searchQuery, activeTab, filterDeliveryType, filterSource, sortByValue]);
+  }, [ordersInDate, searchQuery, activeTab, filterDeliveryType, filterSource, sortByValue, onlyMissingVoucher, isTransferWithoutVoucher]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / ORDERS_PER_PAGE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const pageStartIndex = (safeCurrentPage - 1) * ORDERS_PER_PAGE;
+  const paginatedOrders = useMemo(
+    () => filteredOrders.slice(pageStartIndex, pageStartIndex + ORDERS_PER_PAGE),
+    [filteredOrders, pageStartIndex, ORDERS_PER_PAGE]
+  );
 
   const getStatusBadge = (status, order = null) => {
     const meta = orderStatusMeta(status, {
@@ -683,8 +763,152 @@ export default function AdminPedidos() {
     if (!method) return '-';
     const m = method.toLowerCase();
     if (m.includes('rappi')) return <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#FF441F', fontWeight: '600' }}>🛵 RappiPay</div>;
+    if (m.includes('compartido')) return <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#0EA5E9', fontWeight: '600' }}><CreditCard size={16} color="#0EA5E9" /> Compartido</div>;
     if (m.includes('efectivo')) return <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><Banknote size={16} color="#4ADE80" /> Efectivo</div>;
     return <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><Wallet size={16} color="#8B5CF6" /> Transferencia</div>;
+  };
+
+  const renderQuickStepButton = (order) => {
+    if (!order) return null;
+    const isBusy = updatingOrderId === order.id;
+    const isDomi = String(order.delivery_type || '').toLowerCase() === 'domicilio';
+    const baseStyle = {
+      height: '32px',
+      padding: '0 10px',
+      fontSize: '12px',
+      fontWeight: '700',
+      borderRadius: '8px',
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '5px',
+      border: 'none',
+      color: '#FFFFFF',
+      cursor: isBusy ? 'wait' : 'pointer',
+      whiteSpace: 'nowrap',
+    };
+
+    if (order.status === 'Nuevo' || order.status === 'Pendiente Pago') {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => handlePrepareOrder(order)}
+          style={{ ...baseStyle, backgroundColor: '#3B82F6' }}
+          title="Imprimir comanda y pasar a cocina"
+        >
+          <ChefHat size={13} />
+          <span>{isBusy ? '...' : 'Cocina'}</span>
+        </button>
+      );
+    }
+
+    if (order.status === 'En preparación') {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => handleUpdateStatus(order.id, 'Listo')}
+          style={{ ...baseStyle, backgroundColor: '#22C55E' }}
+          title="Marcar pedido como Listo"
+        >
+          <Package size={13} />
+          <span>{isBusy ? '...' : 'Listo'}</span>
+        </button>
+      );
+    }
+
+    if (order.status === 'Listo') {
+      if (isDomi) {
+        if (order.delivery_user_id) {
+          return (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => handleUpdateStatus(order.id, 'En camino')}
+              style={{ ...baseStyle, backgroundColor: '#0EA5E9' }}
+              title="Despachar pedido a reparto"
+            >
+              <Truck size={13} />
+              <span>{isBusy ? '...' : 'Despachar'}</span>
+            </button>
+          );
+        }
+        return (
+          <button
+            type="button"
+            onClick={() => setAssigningOrder(order)}
+            style={{ ...baseStyle, backgroundColor: '#F59E0B' }}
+            title="Asignar domiciliario propio o empresa externa"
+          >
+            <Bike size={13} />
+            <span>Asignar</span>
+          </button>
+        );
+      }
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => handleUpdateStatus(order.id, 'Entregado')}
+          style={{ ...baseStyle, backgroundColor: '#10B981' }}
+          title="Confirmar entrega en el local"
+        >
+          <CheckCircle size={13} />
+          <span>{isBusy ? '...' : 'Entregar'}</span>
+        </button>
+      );
+    }
+
+    if (order.status === 'Asignado externo') {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => handleExternalTransition(order, 'external-handoff')}
+          style={{ ...baseStyle, backgroundColor: '#3B82F6' }}
+          title="Confirmar entrega al operador externo"
+        >
+          <Building2 size={13} />
+          <span>{isBusy ? '...' : 'Despachar'}</span>
+        </button>
+      );
+    }
+
+    if (order.status === 'Entregado al operador externo') {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => handleExternalTransition(order, 'external-start')}
+          style={{ ...baseStyle, backgroundColor: '#0EA5E9' }}
+          title="Confirmar que va en camino"
+        >
+          <Truck size={13} />
+          <span>{isBusy ? '...' : 'En camino'}</span>
+        </button>
+      );
+    }
+
+    if (order.status === 'En camino') {
+      return (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() =>
+            String(order.delivery_provider_type || '').startsWith('external_')
+              ? confirmExternalCompletion(order)
+              : handleUpdateStatus(order.id, 'Entregado')
+          }
+          style={{ ...baseStyle, backgroundColor: '#10B981' }}
+          title="Confirmar entrega final al cliente"
+        >
+          <CheckCircle size={13} />
+          <span>{isBusy ? '...' : 'Entregar'}</span>
+        </button>
+      );
+    }
+
+    return null;
   };
 
   const formatDuration = (totalMins) => {
@@ -806,7 +1030,7 @@ export default function AdminPedidos() {
       const o = ordersInDate[i];
       if (o.status === 'Nuevo') statNuevos++;
       else if (o.status === 'En preparación') statPreparacion++;
-      else if (o.status === 'Entregado') statEntregados++;
+      else if (o.status === 'Entregado' || o.status === 'Completado') statEntregados++;
 
       const isCompleted = o.status === 'Entregado' || o.status === 'Completado';
       if (!isCompleted) continue;
@@ -1127,7 +1351,7 @@ export default function AdminPedidos() {
                       </div>
                       <div>
                         <div style={{ fontSize: '26px', fontWeight: '800', color: 'var(--ds-text-primary)', lineHeight: '1' }}>
-                          ${stat.totalFacturado.toLocaleString()}
+                          {formatCurrency(stat.totalFacturado)}
                         </div>
                         <div style={{ color: 'var(--ds-text-secondary)', fontSize: '13px', fontWeight: '600', marginTop: '4px' }}>
                           {stat.label}
@@ -1151,7 +1375,7 @@ export default function AdminPedidos() {
                         </div>
                       </div>
                       <div style={{ fontSize: '16px', fontWeight: '800', color: 'var(--ds-text-primary)' }}>
-                        ${stat.totalSoloProductos.toLocaleString()}
+                        {formatCurrency(stat.totalSoloProductos)}
                       </div>
                     </div>
                   </div>
@@ -1167,7 +1391,7 @@ export default function AdminPedidos() {
                       </div>
                       <div>
                         <div style={{ fontSize: '26px', fontWeight: '800', color: 'var(--ds-text-primary)', lineHeight: '1' }}>
-                          ${stat.totalDomicilios.toLocaleString()}
+                          {formatCurrency(stat.totalDomicilios)}
                         </div>
                         <div style={{ color: 'var(--ds-text-secondary)', fontSize: '13px', fontWeight: '600', marginTop: '4px' }}>
                           {stat.label}
@@ -1186,7 +1410,7 @@ export default function AdminPedidos() {
                         <span>Domi Efectivo</span>
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: '800', color: 'var(--ds-text-primary)', marginTop: '2px' }}>
-                        ${stat.domiEfectivo.toLocaleString()}
+                        {formatCurrency(stat.domiEfectivo)}
                       </div>
                       <div style={{ fontSize: '10px', color: 'var(--ds-text-muted)', marginTop: '1px' }}>
                         {Math.round(stat.domiEfectivoCount)} {Math.round(stat.domiEfectivoCount) === 1 ? 'envío' : 'envíos'}
@@ -1199,7 +1423,7 @@ export default function AdminPedidos() {
                         <span>Domi Transf.</span>
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: '800', color: 'var(--ds-text-primary)', marginTop: '2px' }}>
-                        ${stat.domiTransferencia.toLocaleString()}
+                        {formatCurrency(stat.domiTransferencia)}
                       </div>
                       <div style={{ fontSize: '10px', color: 'var(--ds-text-muted)', marginTop: '1px' }}>
                         {Math.round(stat.domiTransferenciaCount)} {Math.round(stat.domiTransferenciaCount) === 1 ? 'envío' : 'envíos'}
@@ -1218,7 +1442,7 @@ export default function AdminPedidos() {
                       </div>
                       <div>
                         <div style={{ fontSize: '26px', fontWeight: '800', color: 'var(--ds-text-primary)', lineHeight: '1' }}>
-                          ${stat.totalFacturado.toLocaleString()}
+                          {formatCurrency(stat.totalFacturado)}
                         </div>
                         <div style={{ color: 'var(--ds-text-secondary)', fontSize: '13px', fontWeight: '600', marginTop: '4px' }}>
                           {stat.label}
@@ -1237,10 +1461,10 @@ export default function AdminPedidos() {
                         <span>Efectivo</span>
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: '800', color: 'var(--ds-text-primary)', marginTop: '2px' }}>
-                        ${stat.efectivoConDomi.toLocaleString()}
+                        {formatCurrency(stat.efectivoConDomi)}
                       </div>
                       <div style={{ fontSize: '10px', color: 'var(--ds-text-muted)', marginTop: '1px' }}>
-                        Con domi (Sin: ${stat.totalEfectivo.toLocaleString()})
+                        Con domi (Sin: {formatCurrency(stat.totalEfectivo)})
                       </div>
                     </div>
 
@@ -1250,10 +1474,10 @@ export default function AdminPedidos() {
                         <span>Transferencia</span>
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: '800', color: 'var(--ds-text-primary)', marginTop: '2px' }}>
-                        ${stat.transferenciaConDomi.toLocaleString()}
+                        {formatCurrency(stat.transferenciaConDomi)}
                       </div>
                       <div style={{ fontSize: '10px', color: 'var(--ds-text-muted)', marginTop: '1px' }}>
-                        Con domi (Sin: ${stat.totalTransferencia.toLocaleString()})
+                        Con domi (Sin: {formatCurrency(stat.totalTransferencia)})
                       </div>
                     </div>
                   </div>
@@ -1280,7 +1504,7 @@ export default function AdminPedidos() {
       <div className="admin-orders-filters" style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginBottom: '24px', alignItems: 'center' }}>
         <div className="ds-search" style={{ flex: 1, minWidth: '300px' }}>
           <Search size={20} className="ds-search-icon" />
-          <input type="text" placeholder="Buscar pedido, cliente o teléfono..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
+          <input type="text" placeholder="Buscar pedido, cliente, teléfono o comprobante..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)}
             className="ds-search-input ds-input" />
         </div>
         <div style={{ display: 'flex', alignItems: 'center', backgroundColor: 'var(--ds-bg-elevated)', border: '1px solid var(--ds-border)', borderRadius: '12px', padding: '0 16px', height: '52px' }}>
@@ -1289,6 +1513,42 @@ export default function AdminPedidos() {
             style={{ backgroundColor: 'transparent', color: 'var(--ds-text-primary)', border: 'none', outline: 'none', fontSize: '15px', cursor: 'pointer', colorScheme: 'light' }} />
           {filterDate && <button onClick={() => setFilterDate('')} style={{ background: 'none', border: 'none', color: 'var(--ds-text-muted)', cursor: 'pointer', marginLeft: '8px', padding: '4px' }}><X size={16} /></button>}
         </div>
+        {(missingVoucherCount > 0 || onlyMissingVoucher) && (
+          <button
+            type="button"
+            onClick={() => setOnlyMissingVoucher(prev => !prev)}
+            className="ds-btn"
+            style={{
+              height: '52px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '0 16px',
+              borderRadius: '12px',
+              fontWeight: '700',
+              fontSize: '13.5px',
+              cursor: 'pointer',
+              backgroundColor: onlyMissingVoucher ? '#F59E0B' : 'rgba(245, 158, 11, 0.12)',
+              color: onlyMissingVoucher ? '#FFFFFF' : '#D97706',
+              border: `1.5px solid ${onlyMissingVoucher ? '#D97706' : 'rgba(245, 158, 11, 0.45)'}`,
+              boxShadow: onlyMissingVoucher ? '0 4px 12px rgba(245, 158, 11, 0.25)' : 'none'
+            }}
+            title="Filtrar pedidos por transferencia o pago compartido que aún no tienen número de comprobante registrado"
+          >
+            <AlertCircle size={17} />
+            <span>Sin comprobante</span>
+            <span style={{
+              backgroundColor: onlyMissingVoucher ? 'rgba(0,0,0,0.22)' : '#F59E0B',
+              color: '#FFFFFF',
+              borderRadius: '999px',
+              padding: '2px 8px',
+              fontSize: '11px',
+              fontWeight: '800'
+            }}>
+              {missingVoucherCount}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           className={`ds-btn ${showMoreFilters || activeFiltersCount > 0 ? 'ds-btn-primary' : 'ds-btn-secondary'}`}
@@ -1423,15 +1683,7 @@ export default function AdminPedidos() {
       <div className="ds-tabs" style={{ marginBottom: '24px' }}>
         {tabs.map(tab => {
           const isActive = activeTab === tab;
-          let count = 0;
-          if (tab === 'Todos') count = orders.length;
-          else if (tab === 'Recibidos') count = statNuevos;
-          else if (tab === 'En cocina') count = statPreparacion;
-          else if (tab === 'Listos para despacho') count = orders.filter(o => ['Listo', 'Asignado externo', 'Entregado al operador externo'].includes(o.status)).length;
-          else if (tab === 'En reparto') count = orders.filter(o => o.status === 'En camino').length;
-          else if (tab === 'Entregados') count = statEntregados;
-          else if (tab === 'Pago pendiente') count = orders.filter(o => o.status === 'Pendiente Pago').length;
-          else if (tab === 'Cancelados') count = orders.filter(o => o.status === 'Cancelado').length;
+          const count = tabCounts[tab] ?? 0;
           return (
             <button key={tab} onClick={() => setActiveTab(tab)} className={`ds-tab ${isActive ? 'active' : ''}`}>
               {tab}
@@ -1453,7 +1705,7 @@ export default function AdminPedidos() {
                 </tr>
               </thead>
               <tbody>
-                {filteredOrders.map((order) => (
+                {paginatedOrders.map((order) => (
                   <tr key={order.id}>
                     <td>
                       <div style={{ color: 'var(--ds-text-primary)', fontWeight: '700', fontSize: '16px' }}>#{String(order?.id || '').padStart(4, '0')}</div>
@@ -1530,11 +1782,32 @@ export default function AdminPedidos() {
                     </td>
                     <td>{getSourceIcon(order.source || 'Web')}</td>
                     <td><div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '7px' }}>{getStatusBadge(order.status || 'Nuevo', order)}{order.status === 'Entregado' && getDeliveryDurationText(order) && <small style={{ color: '#10B981', fontWeight: 700 }}>{getDeliveryDurationText(order)}</small>}</div></td>
-                    <td style={{ color: 'var(--ds-text-primary)', fontWeight: '700', fontSize: '15px' }}>${((order.total || 0) - (order.delivery_fee || 0)).toLocaleString()}</td>
+                    <td style={{ color: 'var(--ds-text-primary)', fontWeight: '700', fontSize: '15px' }}>{formatCurrency((order.total || 0) - (order.delivery_fee || 0))}</td>
                     <td style={{ verticalAlign: 'top' }}>
-                      <div style={{ color: order.delivery_fee ? '#F59E0B' : 'var(--ds-text-muted)', fontWeight: order.delivery_fee ? '700' : '400', fontSize: '15px' }}>
-                        {order.delivery_fee ? `$${(order.delivery_fee || 0).toLocaleString()}` : '—'}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenQuickAdjust(order, 'delivery')}
+                        title="Clic para ajustar valor de domicilio o repartidor"
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: '2px 0',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          color: order.delivery_fee ? '#F59E0B' : 'var(--ds-text-muted)',
+                          fontWeight: order.delivery_fee ? '700' : '500',
+                          fontSize: '15px',
+                          textAlign: 'left'
+                        }}
+                      >
+                        {order.delivery_fee
+                          ? formatCurrency(order.delivery_fee)
+                          : String(order.delivery_type || '').toLowerCase() === 'domicilio'
+                            ? <span style={{ fontSize: '11.5px', color: '#D97706', backgroundColor: 'rgba(245, 158, 11, 0.12)', border: '1px dashed rgba(245, 158, 11, 0.45)', borderRadius: '6px', padding: '2px 7px', fontWeight: '700' }}>+ Domi</span>
+                            : '—'}
+                      </button>
                       {/* Empresa y domiciliario que se llevó el pedido */}
                       {String(order.delivery_type || '').toLowerCase() === 'domicilio' && (order.external_company_name || order.external_driver_name || order.delivery_driver_name) && (
                         <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
@@ -1611,26 +1884,112 @@ export default function AdminPedidos() {
                     </td>
                     <td>
                       {getPaymentIcon(order.payment_method)}
-                      {order.voucher_reference && <div style={{ fontSize: '12px', marginTop: '4px', fontWeight: '700' }}>Ref: {order.voucher_reference}</div>}
+                      {String(order.payment_method || '').toLowerCase().includes('efectivo') && Number(order.change_required) > 0 && (
+                        <div
+                          title={`Paga con ${formatCurrency(Number(order.total || 0) + Number(order.change_required))}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            marginTop: '5px',
+                            fontSize: '11.5px',
+                            fontWeight: '700',
+                            color: '#059669',
+                            backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                            border: '1px solid rgba(16, 185, 129, 0.3)',
+                            padding: '2px 7px',
+                            borderRadius: '6px'
+                          }}
+                        >
+                          Cambio: {formatCurrency(order.change_required)}
+                        </div>
+                      )}
+                      {order.voucher_reference ? (
+                        <div style={{ marginTop: '5px' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenQuickAdjust(order, 'voucher')}
+                            title="Clic para editar número de comprobante"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11.5px',
+                              fontWeight: '700',
+                              color: '#7C3AED',
+                              backgroundColor: 'rgba(139, 92, 246, 0.12)',
+                              border: '1px solid rgba(139, 92, 246, 0.3)',
+                              padding: '2px 7px',
+                              borderRadius: '6px',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <KeyRound size={11} />
+                            <span>Ref: {order.voucher_reference}</span>
+                          </button>
+                        </div>
+                      ) : isTransferWithoutVoucher(order) ? (
+                        <div style={{ marginTop: '5px' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenQuickAdjust(order, 'voucher')}
+                            title="Registrar número de comprobante en 1 clic"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11.5px',
+                              fontWeight: '700',
+                              color: '#D97706',
+                              backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                              border: '1px dashed rgba(217, 119, 6, 0.55)',
+                              padding: '2px 8px',
+                              borderRadius: '6px',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            <Plus size={11} />
+                            <span>Comprobante</span>
+                          </button>
+                        </div>
+                      ) : null}
                     </td>
                     <td>{getTimeElapsed(order)}</td>
                     <td style={{ textAlign: 'right' }}>
-                      <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', position: 'relative' }}>
-                        <button onClick={() => setSelectedOrder(order)} className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm"><Eye size={16} /></button>
-                        {['Nuevo', 'En preparación', 'Pendiente Pago'].includes(order.status) && (<button onClick={() => handleEditOrder(order)} className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm"><Pencil size={16} /></button>)}
+                      <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center', position: 'relative' }}>
+                        {renderQuickStepButton(order)}
+                        <button onClick={() => setSelectedOrder(order)} className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm" title="Ver detalle del pedido"><Eye size={16} /></button>
+                        <button onClick={() => handleOpenQuickAdjust(order, 'general')} className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm" title="Ajuste rápido: pago, comprobante, domicilio o repartidor">
+                          <SlidersHorizontal size={15} />
+                        </button>
                         <button onClick={() => handlePrintOrder(order)} className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm" title="Imprimir Comanda">
                           <Printer size={16} />
                         </button>
 
-                        <button onClick={() => setOpenMenuId(openMenuId === order.id ? null : order.id)} className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm"><MoreVertical size={16} /></button>
+                        <button onClick={() => setOpenMenuId(openMenuId === order.id ? null : order.id)} className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm" title="Más opciones"><MoreVertical size={16} /></button>
                         {openMenuId === order.id && (
                           <div className="ds-dropdown" style={{ display: 'block', top: '100%', right: 0, zIndex: 40 }}>
                             <div className="ds-dropdown-menu">
+                              <button onClick={() => { handleOpenQuickAdjust(order, 'general'); setOpenMenuId(null); }} className="ds-dropdown-item">
+                                <SlidersHorizontal size={16} color="#8B5CF6" /> Ajustar pago / domicilio / repartidor
+                              </button>
+                              {['Nuevo', 'En preparación', 'Pendiente Pago', 'Listo'].includes(order.status) && (
+                                <button onClick={() => { handleEditOrder(order); setOpenMenuId(null); }} className="ds-dropdown-item">
+                                  <Pencil size={16} /> Editar productos del pedido
+                                </button>
+                              )}
+                              {String(order.delivery_type || '').toLowerCase() === 'domicilio' && order.status !== 'Cancelado' && (
+                                <button onClick={() => { setAssigningOrder(order); setOpenMenuId(null); }} className="ds-dropdown-item">
+                                  <Truck size={16} color="#0EA5E9" /> Asignar / Cambiar domiciliario
+                                </button>
+                              )}
                               <button onClick={() => { handleSendWhatsApp(order.customer_phone, order.id, order); setOpenMenuId(null); }} className="ds-dropdown-item">
                                 <MessageCircle size={16} color={order.customer_phone ? "#22C55E" : "#10B981"} />
                                 {order.customer_phone ? ' Enviar seguimiento (WhatsApp)' : ' Enviar seguimiento (Cloud API)'}
                               </button>
-                              <button onClick={() => { handleUpdateStatus(order.id, 'Cancelado'); setOpenMenuId(null); }} className="ds-dropdown-item" style={{ color: '#F59E0B' }}><X size={16} /> Anular Orden</button>
+                              {order.status !== 'Cancelado' && (
+                                <button onClick={() => { handleUpdateStatus(order.id, 'Cancelado'); setOpenMenuId(null); }} className="ds-dropdown-item" style={{ color: '#F59E0B' }}><X size={16} /> Anular Orden</button>
+                              )}
                               <button onClick={() => { handleDeleteOrder(order.id); setOpenMenuId(null); }} className="ds-dropdown-item ds-dropdown-item-danger"><Trash2 size={16} /> Eliminar</button>
                             </div>
                           </div>
@@ -1640,14 +1999,14 @@ export default function AdminPedidos() {
                   </tr>
                 ))}
                 {filteredOrders.length === 0 && (
-                  <tr><td colSpan="8" style={{ padding: '60px', textAlign: 'center', color: 'var(--ds-text-secondary)' }}>No hay pedidos que coincidan con esta vista.</td></tr>
+                  <tr><td colSpan="9" style={{ padding: '60px', textAlign: 'center', color: 'var(--ds-text-secondary)' }}>No hay pedidos que coincidan con esta vista.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
         ) : (
           <div className="ds-table-cards">
-            {filteredOrders.map((order) => (
+            {paginatedOrders.map((order) => (
               <div key={order.id} className="ds-table-card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
                   <div>
@@ -1779,29 +2138,81 @@ export default function AdminPedidos() {
                   <span className="ds-table-card-value">{getSourceIcon(order.source || 'Web')}</span>
                 </div>
                 <div className="ds-table-card-row">
-                  <span className="ds-table-card-label">Productos</span>
-                  <span className="ds-table-card-value" style={{ fontWeight: '700', color: 'var(--ds-text-primary)' }}>${((order.total || 0) - (order.delivery_fee || 0)).toLocaleString()}</span>
+                  <span className="ds-table-card-label">Pago</span>
+                  <span className="ds-table-card-value" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+                    {getPaymentIcon(order.payment_method)}
+                    {String(order.payment_method || '').toLowerCase().includes('efectivo') && Number(order.change_required) > 0 && (
+                      <span style={{ fontSize: '11.5px', fontWeight: '700', color: '#059669' }}>
+                        Cambio: {formatCurrency(order.change_required)}
+                      </span>
+                    )}
+                    {order.voucher_reference ? (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenQuickAdjust(order, 'voucher')}
+                        style={{ fontSize: '11.5px', fontWeight: '700', color: '#7C3AED', background: 'rgba(139,92,246,0.12)', border: '1px solid rgba(139,92,246,0.3)', borderRadius: '6px', padding: '2px 7px', cursor: 'pointer' }}
+                      >
+                        Ref: {order.voucher_reference}
+                      </button>
+                    ) : isTransferWithoutVoucher(order) ? (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenQuickAdjust(order, 'voucher')}
+                        style={{ fontSize: '11.5px', fontWeight: '700', color: '#D97706', background: 'rgba(245,158,11,0.14)', border: '1px dashed rgba(217,119,6,0.55)', borderRadius: '6px', padding: '2px 8px', cursor: 'pointer' }}
+                      >
+                        + Comprobante
+                      </button>
+                    ) : null}
+                  </span>
                 </div>
-                {order.delivery_fee > 0 && (
+                <div className="ds-table-card-row">
+                  <span className="ds-table-card-label">Productos</span>
+                  <span className="ds-table-card-value" style={{ fontWeight: '700', color: 'var(--ds-text-primary)' }}>{formatCurrency((order.total || 0) - (order.delivery_fee || 0))}</span>
+                </div>
+                {(order.delivery_fee > 0 || String(order.delivery_type || '').toLowerCase() === 'domicilio') && (
                   <div className="ds-table-card-row">
                     <span className="ds-table-card-label">Domicilio</span>
-                    <span className="ds-table-card-value" style={{ fontWeight: '700', color: '#F59E0B' }}>${(order.delivery_fee || 0).toLocaleString()}</span>
+                    <span className="ds-table-card-value">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenQuickAdjust(order, 'delivery')}
+                        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontWeight: '700', color: '#F59E0B' }}
+                      >
+                        {order.delivery_fee > 0 ? formatCurrency(order.delivery_fee) : '+ Domi'}
+                      </button>
+                    </span>
                   </div>
                 )}
 
-                <div className="ds-table-card-actions" style={{ display: 'flex', gap: '8px', marginTop: '16px' }}>
+                <div className="ds-table-card-actions" style={{ display: 'flex', gap: '8px', marginTop: '16px', flexWrap: 'wrap', position: 'relative' }}>
+                  {renderQuickStepButton(order)}
                   <button onClick={() => setSelectedOrder(order)} className="ds-btn ds-btn-secondary" style={{ flex: 1 }}><Eye size={16} /> Ver</button>
-                  {['Nuevo', 'En preparación', 'Pendiente Pago'].includes(order.status) && (<button onClick={() => handleEditOrder(order)} className="ds-btn ds-btn-secondary ds-btn-icon"><Pencil size={16} /></button>)}
-                  <button onClick={() => handlePrintOrder(order)} className="ds-btn ds-btn-secondary ds-btn-icon"><Printer size={16} /></button>
+                  <button onClick={() => handleOpenQuickAdjust(order, 'general')} className="ds-btn ds-btn-secondary ds-btn-icon" title="Ajuste rápido"><SlidersHorizontal size={16} /></button>
+                  <button onClick={() => handlePrintOrder(order)} className="ds-btn ds-btn-secondary ds-btn-icon" title="Imprimir"><Printer size={16} /></button>
                   <button onClick={() => setOpenMenuId(openMenuId === order.id ? null : order.id)} className="ds-btn ds-btn-secondary ds-btn-icon"><MoreVertical size={16} /></button>
                   {openMenuId === order.id && (
-                    <div className="ds-dropdown" style={{ display: 'block', bottom: '100%', right: 0, marginBottom: '8px' }}>
+                    <div className="ds-dropdown" style={{ display: 'block', bottom: '100%', right: 0, marginBottom: '8px', zIndex: 40 }}>
                       <div className="ds-dropdown-menu">
+                        <button onClick={() => { handleOpenQuickAdjust(order, 'general'); setOpenMenuId(null); }} className="ds-dropdown-item">
+                          <SlidersHorizontal size={16} color="#8B5CF6" /> Ajustar pago / domicilio / repartidor
+                        </button>
+                        {['Nuevo', 'En preparación', 'Pendiente Pago', 'Listo'].includes(order.status) && (
+                          <button onClick={() => { handleEditOrder(order); setOpenMenuId(null); }} className="ds-dropdown-item">
+                            <Pencil size={16} /> Editar productos del pedido
+                          </button>
+                        )}
+                        {String(order.delivery_type || '').toLowerCase() === 'domicilio' && order.status !== 'Cancelado' && (
+                          <button onClick={() => { setAssigningOrder(order); setOpenMenuId(null); }} className="ds-dropdown-item">
+                            <Truck size={16} color="#0EA5E9" /> Asignar / Cambiar domiciliario
+                          </button>
+                        )}
                         <button onClick={() => { handleSendWhatsApp(order.customer_phone, order.id, order); setOpenMenuId(null); }} className="ds-dropdown-item">
                           <MessageCircle size={16} color={order.customer_phone ? "#22C55E" : "#10B981"} />
                           {order.customer_phone ? ' Enviar seguimiento (WhatsApp)' : ' Enviar seguimiento (Cloud API)'}
                         </button>
-                        <button onClick={() => { handleUpdateStatus(order.id, 'Cancelado'); setOpenMenuId(null); }} className="ds-dropdown-item" style={{ color: '#F59E0B' }}><X size={16} /> Anular Orden</button>
+                        {order.status !== 'Cancelado' && (
+                          <button onClick={() => { handleUpdateStatus(order.id, 'Cancelado'); setOpenMenuId(null); }} className="ds-dropdown-item" style={{ color: '#F59E0B' }}><X size={16} /> Anular Orden</button>
+                        )}
                         <button onClick={() => { handleDeleteOrder(order.id); setOpenMenuId(null); }} className="ds-dropdown-item ds-dropdown-item-danger"><Trash2 size={16} /> Eliminar</button>
                       </div>
                     </div>
@@ -1815,12 +2226,46 @@ export default function AdminPedidos() {
           </div>
         )}
 
-        <div className="ds-card-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ color: 'var(--ds-text-secondary)', fontSize: '14px', fontWeight: '500' }}>Mostrando {filteredOrders.length > 0 ? 1 : 0} a {filteredOrders.length} de {filteredOrders.length} pedidos</div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm" style={{ cursor: 'not-allowed' }}><ChevronLeft size={18} /></button>
-            <button className="ds-btn ds-btn-icon ds-btn-primary ds-btn-sm" style={{ fontWeight: '700' }}>1</button>
-            <button className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm" style={{ cursor: 'not-allowed' }}><ChevronRight size={18} /></button>
+        <div className="ds-card-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+          <div style={{ color: 'var(--ds-text-secondary)', fontSize: '14px', fontWeight: '500' }}>
+            Mostrando {filteredOrders.length > 0 ? pageStartIndex + 1 : 0} a {Math.min(pageStartIndex + ORDERS_PER_PAGE, filteredOrders.length)} de {filteredOrders.length} pedidos
+          </div>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <button
+              type="button"
+              disabled={safeCurrentPage <= 1}
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm"
+              style={{ opacity: safeCurrentPage <= 1 ? 0.45 : 1, cursor: safeCurrentPage <= 1 ? 'not-allowed' : 'pointer' }}
+            >
+              <ChevronLeft size={18} />
+            </button>
+            {(() => {
+              const startPage = Math.max(1, Math.min(safeCurrentPage - 2, totalPages - 4));
+              const endPage = Math.min(totalPages, startPage + 4);
+              const pages = [];
+              for (let p = startPage; p <= endPage; p++) pages.push(p);
+              return pages.map(p => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setCurrentPage(p)}
+                  className={`ds-btn ds-btn-icon ${p === safeCurrentPage ? 'ds-btn-primary' : 'ds-btn-secondary'} ds-btn-sm`}
+                  style={{ fontWeight: p === safeCurrentPage ? '800' : '500' }}
+                >
+                  {p}
+                </button>
+              ));
+            })()}
+            <button
+              type="button"
+              disabled={safeCurrentPage >= totalPages}
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              className="ds-btn ds-btn-icon ds-btn-secondary ds-btn-sm"
+              style={{ opacity: safeCurrentPage >= totalPages ? 0.45 : 1, cursor: safeCurrentPage >= totalPages ? 'not-allowed' : 'pointer' }}
+            >
+              <ChevronRight size={18} />
+            </button>
           </div>
         </div>
       </div>
@@ -1981,7 +2426,17 @@ export default function AdminPedidos() {
                 </div>
               </div>
               {String(selectedOrder.delivery_type || '').toLowerCase() === 'domicilio' && (selectedOrder.delivery_provider_type || selectedOrder.delivery_user_id) && <div className="ds-card" style={{ padding: '20px', marginBottom: '24px' }}>
-                <h3 style={{ color: 'var(--ds-text-secondary)', fontSize: '13px', textTransform: 'uppercase', letterSpacing: '1px', margin: '0 0 12px 0' }}>Logística de entrega</h3>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                  <h3 style={{ color: 'var(--ds-text-secondary)', fontSize: '13px', textTransform: 'uppercase', letterSpacing: '1px', margin: 0 }}>Logística de entrega</h3>
+                  <button
+                    type="button"
+                    onClick={() => { setAssigningOrder(selectedOrder); setSelectedOrder(null); }}
+                    className="ds-btn ds-btn-secondary ds-btn-sm"
+                    style={{ fontSize: '12px', padding: '4px 10px' }}
+                  >
+                    <Truck size={13} /> Cambiar repartidor / empresa
+                  </button>
+                </div>
                 {String(selectedOrder.delivery_provider_type || '').startsWith('external_') ? (
                   <div>
                     <div className="order-logistics-grid">
@@ -1991,9 +2446,9 @@ export default function AdminPedidos() {
                       <div><span>Teléfono</span><strong>{selectedOrder.external_driver_phone || 'No informado'}</strong></div>
                       <div><span>Placa / identificación</span><strong>{selectedOrder.external_vehicle_id || 'No informada'}</strong></div>
                       <div><span>ETA</span><strong>{selectedOrder.external_eta_minutes ? `${selectedOrder.external_eta_minutes} min` : 'No informado'}</strong></div>
-                      <div><span>Domicilio cliente</span><strong>{formatter.format(selectedOrder.delivery_fee || 0)}</strong></div>
-                      <div><span>Costo externo</span><strong>{formatter.format(selectedOrder.external_delivery_cost || 0)}</strong></div>
-                      <div><span>Margen logístico</span><strong style={{ color: Number(selectedOrder.logistics_margin ?? ((selectedOrder.delivery_fee || 0) - (selectedOrder.external_delivery_cost || 0))) < 0 ? '#EF4444' : '#22C55E' }}>{formatter.format(selectedOrder.logistics_margin ?? ((selectedOrder.delivery_fee || 0) - (selectedOrder.external_delivery_cost || 0)))}</strong></div>
+                      <div><span>Domicilio cliente</span><strong>{formatCurrency(selectedOrder.delivery_fee || 0)}</strong></div>
+                      <div><span>Costo externo</span><strong>{formatCurrency(selectedOrder.external_delivery_cost || 0)}</strong></div>
+                      <div><span>Margen logístico</span><strong style={{ color: Number(selectedOrder.logistics_margin ?? ((selectedOrder.delivery_fee || 0) - (selectedOrder.external_delivery_cost || 0))) < 0 ? '#EF4444' : '#22C55E' }}>{formatCurrency(selectedOrder.logistics_margin ?? ((selectedOrder.delivery_fee || 0) - (selectedOrder.external_delivery_cost || 0)))}</strong></div>
                     </div>
                     {selectedOrder.external_delivery_notes && (
                       <div style={{ marginTop: '12px', padding: '10px 14px', backgroundColor: 'rgba(245, 158, 11, 0.08)', border: '1px dashed rgba(217, 119, 6, 0.35)', borderRadius: '8px' }}>
@@ -2043,18 +2498,65 @@ export default function AdminPedidos() {
                         <div style={{ color: 'var(--ds-text-primary)', fontWeight: '500' }}>{item.quantity || item.qty || 1}x {item.title || item.name}</div>
                         {item.notes && <div style={{ color: 'var(--ds-primary)', fontSize: '13px', marginTop: '4px' }}>Nota: {item.notes}</div>}
                       </div>
-                      <div style={{ color: 'var(--ds-text-primary)', fontWeight: '600' }}>${((item.price || 0) * (item.quantity || item.qty || 1)).toLocaleString()}</div>
+                      <div style={{ color: 'var(--ds-text-primary)', fontWeight: '600' }}>{formatCurrency((item.price || 0) * (item.quantity || item.qty || 1))}</div>
                     </div>
                   ));
                 })()}
+                {Number(selectedOrder.delivery_fee || 0) > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px dashed var(--ds-border)', paddingTop: '10px', marginBottom: '8px', color: 'var(--ds-text-secondary)', fontSize: '14px' }}>
+                    <span>Domicilio</span>
+                    <strong style={{ color: '#F59E0B' }}>{formatCurrency(selectedOrder.delivery_fee)}</strong>
+                  </div>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid var(--ds-border)', paddingTop: '12px', marginTop: '4px' }}>
                   <div style={{ color: 'var(--ds-text-primary)', fontWeight: '700', fontSize: '18px' }}>Total</div>
-                  <div style={{ color: 'var(--ds-primary)', fontWeight: '800', fontSize: '18px' }}>${(selectedOrder.total || 0).toLocaleString()}</div>
+                  <div style={{ color: 'var(--ds-primary)', fontWeight: '800', fontSize: '18px' }}>{formatCurrency(selectedOrder.total)}</div>
                 </div>
               </div>
               <div className="ds-card" style={{ padding: '20px' }}>
-                <h3 style={{ color: 'var(--ds-text-secondary)', fontSize: '13px', textTransform: 'uppercase', letterSpacing: '1px', margin: '0 0 12px 0' }}>Pago</h3>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                  <h3 style={{ color: 'var(--ds-text-secondary)', fontSize: '13px', textTransform: 'uppercase', letterSpacing: '1px', margin: 0 }}>Pago y Caja</h3>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenQuickAdjust(selectedOrder, 'voucher')}
+                    className="ds-btn ds-btn-secondary ds-btn-sm"
+                    style={{ fontSize: '12px', padding: '5px 10px', fontWeight: '700' }}
+                  >
+                    <SlidersHorizontal size={13} /> Ajustar pago / domicilio
+                  </button>
+                </div>
                 <div style={{ color: 'var(--ds-text-primary)', fontSize: '15px' }}>{getPaymentIcon(selectedOrder.payment_method)}</div>
+                {String(selectedOrder.payment_method || '').toLowerCase().includes('efectivo') && Number(selectedOrder.change_required) > 0 && (
+                  <div style={{ marginTop: '10px', padding: '9px 12px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.25)', color: '#059669', fontSize: '13px', fontWeight: '700' }}>
+                    Paga con {formatCurrency(Number(selectedOrder.total || 0) + Number(selectedOrder.change_required))} · Cambio a devolver: {formatCurrency(selectedOrder.change_required)}
+                  </div>
+                )}
+                {selectedOrder.voucher_reference ? (
+                  <div style={{ marginTop: '10px', padding: '9px 12px', borderRadius: '8px', backgroundColor: 'rgba(139, 92, 246, 0.1)', border: '1px solid rgba(139, 92, 246, 0.28)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '13px', color: '#7C3AED', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <KeyRound size={14} /> Comprobante: {selectedOrder.voucher_reference}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenQuickAdjust(selectedOrder, 'voucher')}
+                      style={{ background: 'none', border: 'none', color: '#7C3AED', fontWeight: '700', fontSize: '12px', cursor: 'pointer', textDecoration: 'underline' }}
+                    >
+                      Editar
+                    </button>
+                  </div>
+                ) : isTransferWithoutVoucher(selectedOrder) ? (
+                  <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', backgroundColor: 'rgba(245, 158, 11, 0.12)', border: '1px dashed rgba(217, 119, 6, 0.5)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '12.5px', color: '#B45309', fontWeight: '700' }}>Sin número de comprobante registrado</span>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenQuickAdjust(selectedOrder, 'voucher')}
+                      className="ds-btn ds-btn-sm"
+                      style={{ backgroundColor: '#F59E0B', color: '#FFFFFF', border: 'none', fontWeight: '700', fontSize: '12px', padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}
+                    >
+                      + Registrar comprobante
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
             <div className="ds-modal-footer" style={{ borderTop: '1px solid var(--ds-border)', backgroundColor: 'var(--ds-bg-elevated)' }}>
@@ -2095,13 +2597,44 @@ export default function AdminPedidos() {
                     </button>
                   </>
                 )}
-                {selectedOrder.status === 'Entregado' && <div style={{ gridColumn: '1 / -1', padding: '12px', borderRadius: '10px', backgroundColor: 'rgba(34,197,94,.12)', color: '#22C55E', textAlign: 'center', fontWeight: 800 }}><CheckCircle size={17} style={{ verticalAlign: 'middle', marginRight: '7px' }}/> Entregado{getDeliveryDurationText(selectedOrder) ? ` en ${getDeliveryDurationText(selectedOrder)}` : ''}</div>}
+                {selectedOrder.status === 'Entregado' && (
+                  <>
+                    <div style={{ gridColumn: '1 / -1', padding: '12px', borderRadius: '10px', backgroundColor: 'rgba(34,197,94,.12)', color: '#22C55E', textAlign: 'center', fontWeight: 800 }}>
+                      <CheckCircle size={17} style={{ verticalAlign: 'middle', marginRight: '7px' }}/> Entregado{getDeliveryDurationText(selectedOrder) ? ` en ${getDeliveryDurationText(selectedOrder)}` : ''}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenQuickAdjust(selectedOrder, 'general')}
+                      className="ds-btn ds-btn-full ds-btn-secondary"
+                      style={{ gridColumn: String(selectedOrder.delivery_type || '').toLowerCase() === 'domicilio' ? 'auto' : '1 / -1' }}
+                    >
+                      <SlidersHorizontal size={16} /> Ajustar pago / domicilio
+                    </button>
+                    {String(selectedOrder.delivery_type || '').toLowerCase() === 'domicilio' && (
+                      <button
+                        type="button"
+                        onClick={() => { setAssigningOrder(selectedOrder); setSelectedOrder(null); }}
+                        className="ds-btn ds-btn-full ds-btn-secondary"
+                      >
+                        <Truck size={16} /> Cambiar domiciliario
+                      </button>
+                    )}
+                  </>
+                )}
                 {!['Pendiente Pago', 'Entregado', 'Completado', 'Cancelado', 'En camino', 'Asignado externo', 'Entregado al operador externo'].includes(selectedOrder.status) && <button disabled={updatingOrderId === selectedOrder.id} onClick={() => handleUpdateStatus(selectedOrder.id, 'Pendiente Pago')} className="ds-btn ds-btn-full" style={{ backgroundColor: '#8B5CF6', color: '#FFFFFF' }}>Marcar pago pendiente</button>}
                 {!['Entregado', 'Completado', 'Cancelado'].includes(selectedOrder.status) && <button disabled={updatingOrderId === selectedOrder.id} onClick={() => handleUpdateStatus(selectedOrder.id, 'Cancelado')} className="ds-btn ds-btn-full ds-btn-danger">Cancelar pedido</button>}
               </div>
             </div>
           </div>
         </div>
+      )}
+      {quickAdjustTarget?.order && (
+        <OrderQuickAdjustModal
+          order={quickAdjustTarget.order}
+          initialFocus={quickAdjustTarget.focus}
+          onClose={() => setQuickAdjustTarget(null)}
+          onSaved={handleQuickAdjustedOrder}
+        />
       )}
       {assigningOrder && <DeliveryAssignmentModal
         order={assigningOrder}

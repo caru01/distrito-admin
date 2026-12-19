@@ -432,7 +432,7 @@ export default function AdminBony() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px', borderLeft: '1px solid var(--ds-border)', paddingLeft: '16px' }}>
             <div>
               <span style={{ fontSize: '11px', color: 'var(--ds-text-muted)', display: 'block' }}>Venta Comida Hoy</span>
-              <strong style={{ fontSize: '14px', color: '#22C55E' }}>${Number(overview.venta_comida_hoy).toLocaleString()}</strong>
+              <strong style={{ fontSize: '14px', color: '#22C55E' }}>${Math.round(Number(overview.venta_comida_hoy || 0)).toLocaleString('es-CO')}</strong>
             </div>
             <div>
               <span style={{ fontSize: '11px', color: 'var(--ds-text-muted)', display: 'block' }}>En Cocina</span>

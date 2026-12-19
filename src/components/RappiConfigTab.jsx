@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { API_URL } from '../config/api';
 import { 
   Zap, Copy, Check, RefreshCw, Play, ShieldCheck, 
   AlertCircle, ExternalLink, Activity, ShoppingBag, 
@@ -31,11 +32,8 @@ export default function RappiConfigTab({
   };
 
   const formatCurrency = (val) => {
-    return new Intl.NumberFormat('es-CO', {
-      style: 'currency',
-      currency: 'COP',
-      maximumFractionDigits: 0
-    }).format(Number(val) || 0);
+    const num = Math.round(Number(val) || 0);
+    return num < 0 ? `-$${Math.abs(num).toLocaleString('es-CO')}` : `$${num.toLocaleString('es-CO')}`;
   };
 
   if (loading) {
@@ -425,7 +423,7 @@ export default function RappiConfigTab({
                   type="text"
                   readOnly
                   className="ds-input"
-                  value={config.webhook_url || `${window.location.origin}/api/pedidos/integrations/rappi/webhook`}
+                  value={config.webhook_url || `${API_URL}/integrations/rappi/webhook`}
                   style={{
                     fontFamily: 'monospace',
                     fontSize: '13px',
@@ -437,7 +435,7 @@ export default function RappiConfigTab({
                 <button
                   type="button"
                   className="ds-btn ds-btn-secondary"
-                  onClick={() => copyToClipboard(config.webhook_url || `${window.location.origin}/api/pedidos/integrations/rappi/webhook`)}
+                  onClick={() => copyToClipboard(config.webhook_url || `${API_URL}/integrations/rappi/webhook`)}
                   style={{ minWidth: '120px' }}
                 >
                   {copied ? <Check size={16} color="#10B981" /> : <Copy size={16} />}

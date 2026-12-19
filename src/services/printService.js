@@ -6,8 +6,7 @@
  */
 
 import { API_URL } from '../config/api';
-
-const formatter = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', minimumFractionDigits: 0 });
+import { copCurrencyFormatter as formatter } from '../utils/formatters';
 
 /**
  * Función principal para imprimir el ticket unificado de Comanda / Pedido

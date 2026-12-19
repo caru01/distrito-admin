@@ -1,5 +1,8 @@
 import { API_URL } from '../config/api';
 import React, { useState, useEffect } from 'react';
+import { authFetch } from '../utils/http';
+import { optimizeImageFile } from '../utils/imageOptimizer';
+import CopMoneyInput from '../components/CopMoneyInput';
 import RappiConfigTab from '../components/RappiConfigTab';
 import PrintersConfigTab from '../components/PrintersConfigTab';
 import { DeliveryAddressPicker, NOTIFICATION_LANGUAGES, NOTIFICATION_VOICES, speakNotification, unlockNotificationAudio } from '@distrito/shared-ui';
@@ -7,7 +10,8 @@ import {
   Settings, Building2, CreditCard, Bike,
   Upload, Save, Clock, Phone,
   Mail, MapPin, Globe, Check, Palette, LocateFixed, BellRing, Volume2,
-  CheckCircle2, AlertTriangle, Navigation, ExternalLink, RefreshCw, Zap, BatteryCharging, Compass, Printer
+  CheckCircle2, AlertTriangle, Navigation, ExternalLink, RefreshCw, Zap, BatteryCharging, Compass, Printer,
+  KeyRound, Banknote, Copy, ChevronDown, ChevronUp
 } from 'lucide-react';
 
 
@@ -18,23 +22,27 @@ export default function AdminConfiguracion() {
   const [saving, setSaving] = useState(false);
   const [locatingStore, setLocatingStore] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
+  const [isDirty, setIsDirty] = useState(false);
+  const [showAdvancedGps, setShowAdvancedGps] = useState(false);
+  const [copiedBreBPreview, setCopiedBreBPreview] = useState(false);
+  const [liveScheduleStatus, setLiveScheduleStatus] = useState(null);
   
   const [settings, setSettings] = useState({
     restaurant_name: '', description: '', phone: '', email: '', address: '', schedule: '', logo: '',
     kitchen_address: '', kitchen_place_id: '',
     store_latitude: 10.4631, store_longitude: -73.2532,
-    prep_time: '', min_order: 0, delivery_cost: 0, max_distance: '', delivery_schedule: '', default_order_type: 'Domicilio',
+    prep_time: '40 min', min_order: 0, delivery_cost: 7000, max_distance: '', delivery_schedule: '', default_order_type: 'Domicilio',
     delivery_completion_radius_meters: 150,
     gps_delivery_interval_seconds: 7, gps_free_interval_seconds: 45,
     presence_heartbeat_interval_seconds: 30, presence_timeout_seconds: 90,
     gps_max_age_seconds: 180, gps_max_accuracy_meters: 200,
     offline_location_queue_limit: 2000,
     default_max_driver_capacity: 5, sse_reconnect_initial_ms: 1500, sse_reconnect_max_ms: 30000,
-    payment_efectivo: true, payment_nequi: true, payment_daviplata: true, payment_tarjeta: true, payment_transferencia: false, payment_pse: false,
+    payment_efectivo: true, payment_nequi: false, payment_daviplata: false, payment_tarjeta: false, payment_transferencia: true, payment_pse: false,
     instagram: '', facebook: '', tiktok: '', whatsapp_number: '',
     welcome_message: '',
     currency: 'COP', timezone: 'America/Bogota', language: 'es', date_format: 'DD/MM/YYYY', time_format: '12h',
-    nequi_number: '', bancolombia_number: '',
+    nequi_number: '', bancolombia_number: '0093342926',
     web_primary_color: '#B30401', web_background_color: '#F1F2F6', web_surface_color: '#FFFFFF', web_text_color: '#2F3542',
     admin_primary_color: '#B30401', admin_background_color: '#F1F2F6', admin_surface_color: '#FFFFFF', admin_text_color: '#0F172A',
     delivery_primary_color: '#B30401', delivery_background_color: '#F8FAFC', delivery_surface_color: '#FFFFFF', delivery_text_color: '#0F172A',
@@ -75,10 +83,9 @@ export default function AdminConfiguracion() {
   const fetchRappiData = async () => {
     try {
       setRappiLoading(true);
-      const token = sessionStorage.getItem('distrito_admin_token');
       const [confRes, logsRes] = await Promise.all([
-        fetch(`${API_URL}/admin/rappi/config`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/admin/rappi/logs`, { headers: { Authorization: `Bearer ${token}` } })
+        authFetch(`${API_URL}/admin/rappi/config`),
+        authFetch(`${API_URL}/admin/rappi/logs`)
       ]);
       const confData = await confRes.json().catch(() => null);
       const logsData = await logsRes.json().catch(() => null);
@@ -106,7 +113,6 @@ export default function AdminConfiguracion() {
     setRappiSaving(true);
     setRappiMessage('');
     try {
-      const token = sessionStorage.getItem('distrito_admin_token');
       const payload = {
         client_id: rappiConfig.client_id,
         client_secret: rappiConfig.client_secret || undefined,
@@ -117,11 +123,10 @@ export default function AdminConfiguracion() {
         auto_accept: rappiConfig.auto_accept,
         api_base_url: rappiConfig.api_base_url
       };
-      const res = await fetch(`${API_URL}/admin/rappi/config`, {
+      const res = await authFetch(`${API_URL}/admin/rappi/config`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
         },
         body: JSON.stringify(payload)
       });
@@ -144,10 +149,8 @@ export default function AdminConfiguracion() {
     setRappiTesting(true);
     setRappiMessage('');
     try {
-      const token = sessionStorage.getItem('distrito_admin_token');
-      const res = await fetch(`${API_URL}/admin/rappi/test-connection`, {
+      const res = await authFetch(`${API_URL}/admin/rappi/test-connection`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
       });
       const data = await res.json();
       if (res.ok && data.status === 'ok') {
@@ -164,13 +167,14 @@ export default function AdminConfiguracion() {
   };
 
   const handleSimulateRappiOrder = async () => {
+    if (!window.confirm('¿Deseas enviar un pedido simulado de Rappi? Esto creará un pedido de prueba en vivo en la pantalla de Pedidos.')) {
+      return;
+    }
     setRappiSimulating(true);
     setRappiMessage('');
     try {
-      const token = sessionStorage.getItem('distrito_admin_token');
-      const res = await fetch(`${API_URL}/admin/rappi/simulate-order`, {
+      const res = await authFetch(`${API_URL}/admin/rappi/simulate-order`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
       });
       const data = await res.json();
       if (res.ok && data.status === 'ok') {
@@ -194,23 +198,42 @@ export default function AdminConfiguracion() {
 
   useEffect(() => {
     fetchSettings();
+    fetch(`${API_URL}/horarios/status`)
+      .then((r) => r.json())
+      .then((d) => setLiveScheduleStatus(d))
+      .catch(() => {});
   }, []);
 
   const fetchSettings = async () => {
     try {
-      const token = sessionStorage.getItem('distrito_admin_token');
-      const res = await fetch(`${API_URL}/admin/settings`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const res = await authFetch(`${API_URL}/admin/settings`);
       const data = await res.json();
       if (data.status === 'ok') {
         setSettings(prev => ({ ...prev, ...data.settings }));
         setKitchenLocationConfirmed(data.settings?.store_latitude != null && data.settings?.store_longitude != null);
+        setIsDirty(false);
       }
     } catch (err) {
       console.error('Error fetching settings:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLogoFileUpload = async (field, file) => {
+    if (!file) return;
+    try {
+      const optimizedDataUrl = await optimizeImageFile(file, {
+        maxWidth: 640,
+        maxHeight: 640,
+        quality: 0.86,
+        preferredFormat: 'image/webp',
+      });
+      handleChange(field, optimizedDataUrl);
+      setSaveMessage('✅ Logo optimizado y listo; pulsa "Guardar cambios" para publicar.');
+      setTimeout(() => setSaveMessage(''), 4000);
+    } catch (err) {
+      setSaveMessage(`❌ ${err.message || 'No fue posible procesar el logo'}`);
     }
   };
 
@@ -222,20 +245,47 @@ export default function AdminConfiguracion() {
       setActiveTab('Domicilios');
       return;
     }
+    if (settings.payment_efectivo === false && settings.payment_transferencia === false) {
+      setSaveMessage('❌ Debes dejar activo al menos un método de pago (Efectivo o Llave Bre-B)');
+      setActiveTab('Pagos');
+      return;
+    }
+    if (settings.payment_transferencia !== false && !String(settings.bancolombia_number || '').trim()) {
+      setSaveMessage('❌ Ingresa el número de tu Llave Bre-B antes de guardar');
+      setActiveTab('Pagos');
+      return;
+    }
     setSaving(true);
     setSaveMessage('');
     try {
-      const token = sessionStorage.getItem('distrito_admin_token');
-      // Sane payload: strip id and updated_at
-      const payload = { ...settings };
+      const normalizedWhatsapp = String(settings.whatsapp_number || '').replace(/\D/g, '');
+      const finalWhatsapp = normalizedWhatsapp.length === 10 ? `57${normalizedWhatsapp}` : (normalizedWhatsapp || settings.whatsapp_number);
+      const rawPrep = String(settings.prep_time || '').trim();
+      const finalPrep = /^\d+(\s*-\s*\d+)?$/.test(rawPrep) ? `${rawPrep} min` : rawPrep;
+      const unifiedAddress = String(settings.kitchen_address || settings.address || '').trim();
+
+      // Sane payload: strip id and updated_at, force unused payment methods off
+      const payload = {
+        ...settings,
+        whatsapp_number: finalWhatsapp,
+        prep_time: finalPrep,
+        address: unifiedAddress || settings.address,
+        kitchen_address: unifiedAddress || settings.kitchen_address,
+        payment_nequi: false,
+        payment_daviplata: false,
+        payment_tarjeta: false,
+        payment_pse: false,
+        app_allow_cash: settings.payment_efectivo !== false,
+        app_allow_nequi: false,
+        app_allow_transfer: settings.payment_transferencia !== false,
+      };
       delete payload.id;
       delete payload.updated_at;
 
-      const res = await fetch(`${API_URL}/admin/settings`, {
+      const res = await authFetch(`${API_URL}/admin/settings`, {
         method: 'PUT',
         headers: { 
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}` 
         },
         body: JSON.stringify(payload)
       });
@@ -243,8 +293,9 @@ export default function AdminConfiguracion() {
       if (res.ok) {
         setSettings(prev => ({ ...prev, ...data.settings }));
         setKitchenLocationConfirmed(true);
+        setIsDirty(false);
         window.dispatchEvent(new CustomEvent('distrito:settings-updated'));
-        setSaveMessage('✅ Configuración guardada y publicada correctamente');
+        setSaveMessage('✅ Configuración guardada y publicada en vivo');
         setTimeout(() => setSaveMessage(''), 4000);
       } else {
         setSaveMessage(`❌ ${data.error || 'Error al guardar'}`);
@@ -259,6 +310,7 @@ export default function AdminConfiguracion() {
 
   const handleChange = (field, value) => {
     setSettings(prev => ({ ...prev, [field]: value }));
+    setIsDirty(true);
   };
 
   const updateKitchenLocation = (updates) => {
@@ -370,15 +422,22 @@ export default function AdminConfiguracion() {
           <h1 className="ds-page-title">Configuración</h1>
           <p style={{ color: 'var(--ds-text-secondary, #64748B)', fontSize: '16px', margin: 0 }}>Administra todas las configuraciones generales del restaurante de forma centralizada.</p>
         </div>
-        <div className="ds-page-actions">
-          {saveMessage && <span style={{ color: saveMessage.includes('✅') ? '#22C55E' : '#EF4444', fontWeight: '600' }}>{saveMessage}</span>}
-          <button 
-            onClick={handleSave}
-            disabled={saving}
-            className="ds-btn ds-btn-primary"
-          >
-            <Save size={20} /> {saving ? 'Guardando...' : 'Guardar cambios'}
-          </button>
+        <div className="ds-page-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          {saveMessage && <span style={{ color: saveMessage.includes('✅') || saveMessage.includes('ℹ️') ? '#22C55E' : '#EF4444', fontWeight: '600', fontSize: '13.5px' }}>{saveMessage}</span>}
+          {activeTab !== 'Impresoras' && activeTab !== 'Rappi' && isDirty && !saveMessage && (
+            <span className="ds-badge ds-badge-warning" style={{ fontWeight: '700', padding: '5px 10px' }}>
+              ● Cambios sin guardar
+            </span>
+          )}
+          {activeTab !== 'Impresoras' && activeTab !== 'Rappi' && (
+            <button 
+              onClick={handleSave}
+              disabled={saving}
+              className="ds-btn ds-btn-primary"
+            >
+              <Save size={20} /> {saving ? 'Guardando...' : 'Guardar cambios'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -469,14 +528,13 @@ export default function AdminConfiguracion() {
                     )}
                     <div className="admin-settings-logo-upload" style={{ flex: 1, minWidth: '250px', border: '1px dashed var(--ds-border)', borderRadius: '12px', padding: '24px', textAlign: 'center', backgroundColor: 'var(--ds-bg-elevated)' }}>
                       <Upload size={24} color="#B30401" style={{ margin: '0 auto 8px' }} />
-                      <div style={{ fontWeight: '600' }}>Subir nuevo logo</div>
-                      <div style={{ fontSize: '13px', color: 'var(--ds-text-secondary)', marginTop: '4px' }}>Sube una imagen o usa una URL</div>
+                      <div style={{ fontWeight: '600' }}>Subir nuevo logo (optimizado en WebP automáticamente)</div>
+                      <div style={{ fontSize: '13px', color: 'var(--ds-text-secondary)', marginTop: '4px' }}>Sube una imagen PNG, JPG o WebP sin preocuparte por el peso</div>
                       <input type="file" accept="image/png,image/jpeg,image/webp" className="ds-input" style={{ marginTop: '12px' }} onChange={e => {
-                        const file = e.target.files?.[0]; if (!file) return;
-                        if (file.size > 2 * 1024 * 1024) return setSaveMessage('❌ El logo no debe superar 2 MB');
-                        const reader = new FileReader(); reader.onload = () => handleChange('logo', reader.result); reader.readAsDataURL(file);
+                        const file = e.target.files?.[0];
+                        if (file) handleLogoFileUpload('logo', file);
                       }} />
-                      <input type="text" className="ds-input" value={settings.logo} onChange={e => handleChange('logo', e.target.value)} placeholder="URL del logotipo (https://...)" style={{ marginTop: '16px' }} />
+                      <input type="text" className="ds-input" value={settings.logo || ''} onChange={e => handleChange('logo', e.target.value)} placeholder="URL del logotipo (https://...)" style={{ marginTop: '16px' }} />
                     </div>
                   </div>
                 </div>
@@ -487,26 +545,27 @@ export default function AdminConfiguracion() {
             <div className="ds-card">
               <div className="ds-card-header">
                 <h2 className="ds-card-title">
-                  <Globe size={24} color="#B30401" /> Redes Sociales y Enlaces
+                  <Globe size={24} color="#B30401" /> Redes Sociales y WhatsApp de Pedidos
                 </h2>
               </div>
               <div className="ds-card-body ds-form">
                 <div className="ds-form-grid">
                   <div className="ds-form-group">
-                    <label className="ds-form-label">WhatsApp (Número con indicativo ej. 57300...)</label>
-                    <input type="text" className="ds-input" value={settings.whatsapp_number} onChange={e => handleChange('whatsapp_number', e.target.value)} />
+                    <label className="ds-form-label">WhatsApp de Pedidos (ej. 573228236926)</label>
+                    <input type="text" className="ds-input" value={settings.whatsapp_number || ''} onChange={e => handleChange('whatsapp_number', e.target.value)} placeholder="573228236926" />
+                    <small className="ds-text-muted">A este número llegan todos los pedidos confirmados en Web y PWA.</small>
                   </div>
                   <div className="ds-form-group">
-                    <label className="ds-form-label">Instagram (URL)</label>
-                    <input type="text" className="ds-input" value={settings.instagram} onChange={e => handleChange('instagram', e.target.value)} />
+                    <label className="ds-form-label">Instagram (@usuario o enlace)</label>
+                    <input type="text" className="ds-input" value={settings.instagram || ''} onChange={e => handleChange('instagram', e.target.value)} placeholder="Ej. @districhouse o https://instagram.com/..." />
                   </div>
                   <div className="ds-form-group">
-                    <label className="ds-form-label">Facebook (URL)</label>
-                    <input type="text" className="ds-input" value={settings.facebook} onChange={e => handleChange('facebook', e.target.value)} />
+                    <label className="ds-form-label">Facebook (usuario o enlace)</label>
+                    <input type="text" className="ds-input" value={settings.facebook || ''} onChange={e => handleChange('facebook', e.target.value)} placeholder="Ej. https://facebook.com/..." />
                   </div>
                   <div className="ds-form-group">
-                    <label className="ds-form-label">TikTok (URL)</label>
-                    <input type="text" className="ds-input" value={settings.tiktok} onChange={e => handleChange('tiktok', e.target.value)} />
+                    <label className="ds-form-label">TikTok (@usuario o enlace)</label>
+                    <input type="text" className="ds-input" value={settings.tiktok || ''} onChange={e => handleChange('tiktok', e.target.value)} placeholder="Ej. @districhouse" />
                   </div>
                 </div>
               </div>
@@ -543,13 +602,13 @@ export default function AdminConfiguracion() {
             <div className="ds-card">
               <div className="ds-card-header"><div><span className="ds-page-kicker">Identidad por aplicación</span><h2 className="ds-card-title"><Palette size={22} /> Logos, nombres y textos</h2></div></div>
               <div className="ds-card-body settings-surface-grid">
-                <SurfaceBrandCard title="Tienda virtual" prefix="web" settings={settings} onChange={handleChange} fields={[
+                <SurfaceBrandCard title="Tienda virtual (PC)" prefix="web" settings={settings} onChange={handleChange} onLogoUpload={handleLogoFileUpload} fields={[
                   ['web_page_title', 'Nombre de la página'], ['web_hero_title', 'Título principal'], ['web_hero_subtitle', 'Texto de apoyo'],
                 ]} />
-                <SurfaceBrandCard title="Panel administrativo" prefix="admin" settings={settings} onChange={handleChange} fields={[
+                <SurfaceBrandCard title="Panel administrativo" prefix="admin" settings={settings} onChange={handleChange} onLogoUpload={handleLogoFileUpload} fields={[
                   ['admin_page_title', 'Nombre de la página'], ['admin_sidebar_title', 'Título del menú lateral'],
                 ]} />
-                <SurfaceBrandCard title="Distrito Delivery" prefix="delivery" settings={settings} onChange={handleChange} fields={[
+                <SurfaceBrandCard title="Distrito Delivery" prefix="delivery" settings={settings} onChange={handleChange} onLogoUpload={handleLogoFileUpload} fields={[
                   ['delivery_page_title', 'Nombre de la página'], ['delivery_heading', 'Título principal'], ['delivery_subtitle', 'Texto de apoyo'],
                 ]} />
               </div>
@@ -959,8 +1018,8 @@ export default function AdminConfiguracion() {
                     locationConfirmed: kitchenLocationConfirmed,
                   }}
                   onChange={updateKitchenLocation}
-                  apiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY || 'AIzaSyA5SBdtjC4gQOiKcKRWnt_JTaDGnOIfTXg'}
-                  mapId={import.meta.env.VITE_GOOGLE_MAPS_MAP_ID || 'fb19d5ae405357c4eab223c6'}
+                  apiKey={import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''}
+                  mapId={import.meta.env.VITE_GOOGLE_MAPS_MAP_ID || ''}
                   inputClassName="ds-input"
                   compact
                   labels={{
@@ -1093,64 +1152,41 @@ export default function AdminConfiguracion() {
                       <input
                         type="text"
                         className="ds-input"
-                        value={settings.prep_time}
+                        value={settings.prep_time || ''}
                         onChange={e => handleChange('prep_time', e.target.value)}
-                        placeholder="Ej. 20-30 min"
+                        placeholder="Ej. 30 - 45 min"
                       />
+                      <small className="ds-text-muted">Se muestra en vivo en la Tienda Web y en la PWA móvil.</small>
                     </div>
 
                     <div className="ds-form-group">
-                      <label className="ds-form-label">Costo del domicilio ($)</label>
-                      <input
-                        type="number"
-                        className="ds-input"
-                        value={settings.delivery_cost}
-                        onChange={e => handleChange('delivery_cost', parseInt(e.target.value, 10) || 0)}
+                      <label className="ds-form-label">Costo del domicilio ($ COP)</label>
+                      <CopMoneyInput
+                        value={settings.delivery_cost ?? 0}
+                        allowEmpty={false}
+                        onValueChange={(_, num) => handleChange('delivery_cost', num)}
                       />
+                      <small className="ds-text-muted">Tarifa base cobrada en pedidos a domicilio.</small>
                     </div>
 
                     <div className="ds-form-group">
-                      <label className="ds-form-label">Pedido Mínimo ($)</label>
-                      <input
-                        type="number"
-                        className="ds-input"
-                        value={settings.min_order}
-                        onChange={e => handleChange('min_order', parseInt(e.target.value, 10) || 0)}
+                      <label className="ds-form-label">Pedido Mínimo Domicilio ($ COP)</label>
+                      <CopMoneyInput
+                        value={settings.min_order ?? 0}
+                        allowEmpty={false}
+                        onValueChange={(_, num) => handleChange('min_order', num)}
                       />
+                      <small className="ds-text-muted">Deja 0 si no deseas exigir monto mínimo en domicilios.</small>
                     </div>
 
                     <div className="ds-form-group">
-                      <label className="ds-form-label">Distancia Máxima de Cobertura</label>
+                      <label className="ds-form-label">Cobertura referencial</label>
                       <input
                         type="text"
                         className="ds-input"
-                        value={settings.max_distance}
+                        value={settings.max_distance || ''}
                         onChange={e => handleChange('max_distance', e.target.value)}
-                        placeholder="Ej. 6 km"
-                      />
-                    </div>
-
-                    <div className="ds-form-group">
-                      <label className="ds-form-label">Tipo de pedido predeterminado</label>
-                      <select
-                        className="ds-select"
-                        value={settings.default_order_type}
-                        onChange={e => handleChange('default_order_type', e.target.value)}
-                      >
-                        <option value="Domicilio">Domicilio</option>
-                        <option value="Para Llevar">Para Llevar</option>
-                        <option value="Local">Consumir en el Local</option>
-                      </select>
-                    </div>
-
-                    <div className="ds-form-group">
-                      <label className="ds-form-label">Horario de Domicilios</label>
-                      <input
-                        type="text"
-                        className="ds-input"
-                        value={settings.delivery_schedule}
-                        onChange={e => handleChange('delivery_schedule', e.target.value)}
-                        placeholder="Ej. 11:30 AM a 10:00 PM"
+                        placeholder="Ej. Todo Valledupar"
                       />
                     </div>
                   </div>
@@ -1166,13 +1202,12 @@ export default function AdminConfiguracion() {
                     </div>
                     <div>
                       <h2 className="ds-card-title" style={{ margin: 0 }}>Rastreo GPS y Geocerca</h2>
-                      <p className="ds-text-muted" style={{ margin: 0, fontSize: '12px' }}>Intervalos de sincronización y validación de llegada.</p>
+                      <p className="ds-text-muted" style={{ margin: 0, fontSize: '12px' }}>Control diario de llegada y capacidad de domiciliarios.</p>
                     </div>
                   </div>
                 </div>
 
                 <div className="ds-card-body ds-form">
-                  {/* Selector de Presets Inteligentes */}
                   <label className="ds-form-label" style={{ marginBottom: '6px', display: 'block' }}>
                     Perfil de Rendimiento GPS Rápido:
                   </label>
@@ -1218,32 +1253,6 @@ export default function AdminConfiguracion() {
                     </div>
 
                     <div className="ds-form-group">
-                      <label className="ds-form-label">GPS en entrega activa (segundos)</label>
-                      <input
-                        type="number"
-                        min="3"
-                        max="60"
-                        className="ds-input"
-                        value={settings.gps_delivery_interval_seconds}
-                        onChange={e => handleChange('gps_delivery_interval_seconds', Number(e.target.value))}
-                      />
-                      <small className="ds-text-muted">Frecuencia de envío de posición mientras lleva pedidos.</small>
-                    </div>
-
-                    <div className="ds-form-group">
-                      <label className="ds-form-label">GPS en turno libre (segundos)</label>
-                      <input
-                        type="number"
-                        min="15"
-                        max="300"
-                        className="ds-input"
-                        value={settings.gps_free_interval_seconds}
-                        onChange={e => handleChange('gps_free_interval_seconds', Number(e.target.value))}
-                      />
-                      <small className="ds-text-muted">Ahorro de batería cuando el domiciliario está disponible.</small>
-                    </div>
-
-                    <div className="ds-form-group">
                       <label className="ds-form-label">Capacidad por domiciliario</label>
                       <input
                         type="number"
@@ -1253,8 +1262,47 @@ export default function AdminConfiguracion() {
                         value={settings.default_max_driver_capacity}
                         onChange={e => handleChange('default_max_driver_capacity', Number(e.target.value))}
                       />
-                      <small className="ds-text-muted">Límite de pedidos simultáneos para nuevos domiciliarios.</small>
+                      <small className="ds-text-muted">Límite de pedidos simultáneos por repartidor.</small>
                     </div>
+                  </div>
+
+                  <div style={{ marginTop: '14px', borderTop: '1px solid var(--ds-border)', paddingTop: '12px' }}>
+                    <button
+                      type="button"
+                      className="ds-btn ds-btn-ghost ds-btn-sm"
+                      onClick={() => setShowAdvancedGps(prev => !prev)}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px' }}
+                    >
+                      {showAdvancedGps ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      {showAdvancedGps ? 'Ocultar parámetros técnicos avanzados' : '⚙️ Parámetros técnicos avanzados (intervalos GPS)'}
+                    </button>
+
+                    {showAdvancedGps && (
+                      <div className="ds-form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', marginTop: '12px' }}>
+                        <div className="ds-form-group">
+                          <label className="ds-form-label">GPS en entrega activa (segundos)</label>
+                          <input
+                            type="number"
+                            min="3"
+                            max="60"
+                            className="ds-input"
+                            value={settings.gps_delivery_interval_seconds}
+                            onChange={e => handleChange('gps_delivery_interval_seconds', Number(e.target.value))}
+                          />
+                        </div>
+                        <div className="ds-form-group">
+                          <label className="ds-form-label">GPS en turno libre (segundos)</label>
+                          <input
+                            type="number"
+                            min="15"
+                            max="300"
+                            className="ds-input"
+                            value={settings.gps_free_interval_seconds}
+                            onChange={e => handleChange('gps_free_interval_seconds', Number(e.target.value))}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1267,22 +1315,96 @@ export default function AdminConfiguracion() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
             <div className="ds-card">
               <div className="ds-card-header">
-                <h2 className="ds-card-title">
-                  <CreditCard size={24} color="#B30401" /> Métodos de Pago Activos
-                </h2>
-              </div>
-              <div className="ds-card-body">
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                  <PaymentRow name="Efectivo" field="payment_efectivo" settings={settings} onChange={handleChange} />
-                  <PaymentRow name="Nequi" field="payment_nequi" settings={settings} onChange={handleChange} />
-                  <PaymentRow name="Daviplata" field="payment_daviplata" settings={settings} onChange={handleChange} />
-                  <PaymentRow name="Tarjeta Crédito / Débito (Datáfono)" field="payment_tarjeta" settings={settings} onChange={handleChange} />
-                  <PaymentRow name="Transferencia Bancaria" field="payment_transferencia" settings={settings} onChange={handleChange} />
-                  <PaymentRow name="PSE" field="payment_pse" settings={settings} onChange={handleChange} />
+                <div>
+                  <h2 className="ds-card-title">
+                    <CreditCard size={24} color="#B30401" /> Métodos de Pago Habilitados (Web y PWA)
+                  </h2>
+                  <p className="ds-text-muted" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
+                    Los métodos activos aquí son exactamente los que el cliente puede elegir al confirmar su pedido.
+                  </p>
                 </div>
-                <div className="ds-form-grid" style={{ marginTop: '20px' }}>
-                  <label className="ds-form-group"><span className="ds-form-label">Número Nequi</span><input className="ds-input" value={settings.nequi_number || ''} onChange={e => handleChange('nequi_number', e.target.value)} /></label>
-                  <label className="ds-form-group"><span className="ds-form-label">Llave / cuenta Bancolombia</span><input className="ds-input" value={settings.bancolombia_number || ''} onChange={e => handleChange('bancolombia_number', e.target.value)} /></label>
+              </div>
+              <div className="ds-card-body" style={{ display: 'grid', gap: '20px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <PaymentRow
+                    name="Efectivo (Con cálculo automático de vueltas)"
+                    description="Permite al cliente indicar con qué billete paga o marcar pago exacto."
+                    icon={<Banknote size={20} color="#16A34A" />}
+                    field="payment_efectivo"
+                    settings={settings}
+                    onChange={handleChange}
+                  />
+                  <PaymentRow
+                    name="Llave Bre-B (Transferencia inmediata)"
+                    description="Muestra tu Llave Bre-B con botón de copiado rápido en un toque."
+                    icon={<KeyRound size={20} color="#B30401" />}
+                    field="payment_transferencia"
+                    settings={settings}
+                    onChange={handleChange}
+                  />
+                </div>
+
+                <div className="ds-form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', alignItems: 'start' }}>
+                  <div className="ds-form-group">
+                    <label className="ds-form-label">Número / Llave Bre-B Oficial *</label>
+                    <div className="ds-input-group">
+                      <span className="ds-input-group-icon"><KeyRound size={18} /></span>
+                      <input
+                        className="ds-input"
+                        style={{ paddingLeft: '40px', fontWeight: '700', fontSize: '15px', letterSpacing: '0.02em' }}
+                        value={settings.bancolombia_number || ''}
+                        onChange={e => handleChange('bancolombia_number', e.target.value)}
+                        placeholder="Ej. 0093342926"
+                      />
+                    </div>
+                    {settings.payment_transferencia !== false && !String(settings.bancolombia_number || '').trim() && (
+                      <small style={{ color: '#EF4444', fontWeight: 600 }}>⚠️ Ingresa tu Llave Bre-B para que los clientes puedan copiarla.</small>
+                    )}
+                  </div>
+
+                  {/* Vista previa exacta del checkout */}
+                  <div style={{
+                    padding: '16px 18px',
+                    borderRadius: '14px',
+                    background: 'var(--ds-bg-elevated)',
+                    border: '1px solid var(--ds-border)',
+                  }}>
+                    <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--ds-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '10px' }}>
+                      Vista previa en el Carrito del Cliente
+                    </div>
+                    <div style={{ display: 'flex', gap: '10px', marginBottom: '12px' }}>
+                      {settings.payment_efectivo !== false && (
+                        <div style={{ flex: 1, padding: '10px', borderRadius: '10px', border: '1.5px solid var(--ds-border)', background: 'var(--ds-bg-surface)', textAlign: 'center', fontWeight: 700, fontSize: '13px' }}>
+                          💵 Efectivo
+                        </div>
+                      )}
+                      {settings.payment_transferencia !== false && (
+                        <div style={{ flex: 1, padding: '10px', borderRadius: '10px', border: '2px solid #B30401', background: 'rgba(179, 4, 1, 0.06)', color: '#B30401', textAlign: 'center', fontWeight: 800, fontSize: '13px' }}>
+                          🔑 Llave Bre-B
+                        </div>
+                      )}
+                    </div>
+                    {settings.payment_transferencia !== false && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '10px 12px', borderRadius: '10px', background: 'var(--ds-bg-surface)', border: '1px solid var(--ds-border)' }}>
+                        <span style={{ fontWeight: 800, fontSize: '13.5px' }}>
+                          Llave Bre-B: {settings.bancolombia_number || 'Sin configurar'}
+                        </span>
+                        <button
+                          type="button"
+                          className="ds-btn ds-btn-secondary ds-btn-sm"
+                          onClick={() => {
+                            if (!settings.bancolombia_number) return;
+                            navigator.clipboard.writeText(settings.bancolombia_number);
+                            setCopiedBreBPreview(true);
+                            setTimeout(() => setCopiedBreBPreview(false), 2000);
+                          }}
+                        >
+                          {copiedBreBPreview ? <Check size={14} color="#16A34A" /> : <Copy size={14} />}
+                          {copiedBreBPreview ? 'Copiada' : 'Probar'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1292,60 +1414,86 @@ export default function AdminConfiguracion() {
         {/* TAB GENERAL */}
         {activeTab === 'General' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-            <div className="ds-card">
-              <div className="ds-card-header">
-                <h2 className="ds-card-title">
-                  <Settings size={24} color="#B30401" /> Mensaje de Bienvenida
-                </h2>
+            {/* Resumen operativo en vivo */}
+            <div className="ds-card" style={{ borderTop: '3px solid #B30401' }}>
+              <div className="ds-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                <div>
+                  <h2 className="ds-card-title">
+                    <Settings size={24} color="#B30401" /> Resumen Operativo en Vivo
+                  </h2>
+                  <p className="ds-text-muted" style={{ margin: '4px 0 0 0', fontSize: '13px' }}>
+                    Estado actual de tu tienda pública (Web PC + PWA Móvil) sincronizado en tiempo real.
+                  </p>
+                </div>
+                {liveScheduleStatus && (
+                  <span
+                    className="ds-badge"
+                    style={{
+                      padding: '6px 12px',
+                      fontWeight: 800,
+                      fontSize: '13px',
+                      backgroundColor: liveScheduleStatus.isOpen ? 'rgba(22, 163, 74, 0.14)' : 'rgba(239, 68, 68, 0.14)',
+                      color: liveScheduleStatus.isOpen ? '#16A34A' : '#EF4444',
+                    }}
+                  >
+                    {liveScheduleStatus.isOpen ? '● Tienda Abierta Ahora' : '● Tienda Cerrada por Horario'}
+                  </span>
+                )}
               </div>
-              <div className="ds-card-body ds-form">
-                <textarea 
-                  className="ds-input ds-textarea"
-                  value={settings.welcome_message} 
-                  onChange={e => handleChange('welcome_message', e.target.value)}
-                  style={{ minHeight: '120px', resize: 'vertical' }}
-                  placeholder="Bienvenido a Distric House. Disfruta nuestras hamburguesas..."
-                />
+              <div className="ds-card-body">
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '14px' }}>
+                  <div style={{ padding: '14px 16px', borderRadius: '12px', background: 'var(--ds-bg-elevated)', border: '1px solid var(--ds-border)' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>WhatsApp Receptor de Pedidos</div>
+                    <div style={{ fontSize: '16px', fontWeight: 800, marginTop: '4px' }}>+{settings.whatsapp_number || 'No configurado'}</div>
+                  </div>
+                  <div style={{ padding: '14px 16px', borderRadius: '12px', background: 'var(--ds-bg-elevated)', border: '1px solid var(--ds-border)' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>Pagos Activos</div>
+                    <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '4px' }}>
+                      {[
+                        settings.payment_efectivo !== false ? 'Efectivo' : null,
+                        settings.payment_transferencia !== false ? `Llave Bre-B (${settings.bancolombia_number || '—'})` : null,
+                      ].filter(Boolean).join(' + ') || 'Ninguno'}
+                    </div>
+                  </div>
+                  <div style={{ padding: '14px 16px', borderRadius: '12px', background: 'var(--ds-bg-elevated)', border: '1px solid var(--ds-border)' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>Domicilio y Tiempo Estimado</div>
+                    <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '4px' }}>
+                      ${Number(settings.delivery_cost || 0).toLocaleString('es-CO')} · {settings.prep_time || '30 - 45 min'}
+                    </div>
+                  </div>
+                  <div style={{ padding: '14px 16px', borderRadius: '12px', background: 'var(--ds-bg-elevated)', border: '1px solid var(--ds-border)' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--ds-text-secondary)' }}>Región y Moneda Fija</div>
+                    <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '4px' }}>Colombia (COP $) · UTC-5</div>
+                  </div>
+                </div>
               </div>
             </div>
-            
+
+            {/* Alertas sonoras y voz */}
             <div className="ds-card">
               <div className="ds-card-header">
-                <h2 className="ds-card-title">
-                  <Settings size={24} color="#B30401" /> Configuración del Sistema
-                </h2>
+                <h2 className="ds-card-title"><BellRing size={24} color="#B30401" /> Voz y Alertas de Nuevos Pedidos</h2>
               </div>
               <div className="ds-card-body ds-form">
+                <p className="ds-text-muted">Se aplica tanto al Panel Administrativo como a la app de Domiciliarios cuando entra un pedido nuevo.</p>
                 <div className="ds-form-grid">
                   <div className="ds-form-group">
-                    <label className="ds-form-label">Moneda Principal</label>
-                    <select className="ds-select" value={settings.currency} onChange={e => handleChange('currency', e.target.value)}>
-                      <option value="COP">COP ($) - Pesos Colombianos</option>
-                      <option value="USD">USD ($) - Dólares</option>
-                      <option value="EUR">EUR (€) - Euros</option>
+                    <label className="ds-form-label">Tipo de voz</label>
+                    <select className="ds-select" value={settings.notification_voice} onChange={e => handleChange('notification_voice', e.target.value)}>
+                      {NOTIFICATION_VOICES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                     </select>
                   </div>
                   <div className="ds-form-group">
-                    <label className="ds-form-label">Idioma</label>
-                    <select className="ds-select" value={settings.language} onChange={e => handleChange('language', e.target.value)}>
-                      <option value="es">Español</option>
-                      <option value="en">Inglés</option>
+                    <label className="ds-form-label">Acento de la alerta</label>
+                    <select className="ds-select" value={settings.notification_language} onChange={e => handleChange('notification_language', e.target.value)}>
+                      {NOTIFICATION_LANGUAGES.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                     </select>
                   </div>
-                  <div className="ds-form-group">
-                    <label className="ds-form-label">Zona Horaria</label>
-                    <select className="ds-select" value={settings.timezone} onChange={e => handleChange('timezone', e.target.value)}>
-                      <option value="America/Bogota">America/Bogota (UTC -5)</option>
-                      <option value="America/Mexico_City">America/Mexico_City</option>
-                    </select>
-                  </div>
-                  <div className="ds-form-group">
-                    <label className="ds-form-label">Formato de Hora</label>
-                    <select className="ds-select" value={settings.time_format} onChange={e => handleChange('time_format', e.target.value)}>
-                      <option value="12h">12 Horas (AM/PM)</option>
-                      <option value="24h">24 Horas</option>
-                    </select>
-                  </div>
+                </div>
+                <div>
+                  <button type="button" className="ds-btn ds-btn-secondary" onClick={async () => { await unlockNotificationAudio(); speakNotification('new_order', settings); }}>
+                    <Volume2 size={18} /> Probar voz: Nuevo pedido
+                  </button>
                 </div>
               </div>
             </div>
@@ -1373,10 +1521,10 @@ export default function AdminConfiguracion() {
             onTestConnection={handleTestRappiConnection}
             onSimulateOrder={handleSimulateRappiOrder}
             onRefreshLogs={() => {
-              const token = sessionStorage.getItem('distrito_admin_token');
-              fetch(`${API_URL}/admin/rappi/logs`, { headers: { Authorization: `Bearer ${token}` } })
+              authFetch(`${API_URL}/admin/rappi/logs`)
                 .then(r => r.json())
-                .then(d => d.status === 'ok' && setRappiLogs(d.logs || []));
+                .then(d => d.status === 'ok' && setRappiLogs(d.logs || []))
+                .catch(() => {});
             }}
           />
         )}
@@ -1388,15 +1536,26 @@ export default function AdminConfiguracion() {
 
 // Componentes Auxiliares
 
-const PaymentRow = ({ name, field, settings, onChange }) => {
-  const isActive = settings[field];
+const PaymentRow = ({ name, description, icon, field, settings, onChange }) => {
+  const isActive = settings[field] !== false;
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'var(--ds-bg-surface)', padding: '16px 20px', borderRadius: '12px', border: '1px solid var(--ds-border)' }}>
-      <div style={{ color: 'var(--ds-text-primary)', fontWeight: '500', fontSize: '15px' }}>{name}</div>
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', backgroundColor: 'var(--ds-bg-surface)', padding: '16px 20px', borderRadius: '12px', border: `1.5px solid ${isActive ? 'rgba(179, 4, 1, 0.35)' : 'var(--ds-border)'}` }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        {icon && (
+          <div style={{ width: '38px', height: '38px', borderRadius: '10px', background: 'var(--ds-bg-elevated)', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
+            {icon}
+          </div>
+        )}
+        <div>
+          <div style={{ color: 'var(--ds-text-primary)', fontWeight: '700', fontSize: '15px' }}>{name}</div>
+          {description && <div style={{ color: 'var(--ds-text-secondary)', fontSize: '12.5px', marginTop: '2px' }}>{description}</div>}
+        </div>
+      </div>
       <button 
+        type="button"
         onClick={() => onChange(field, !isActive)}
         style={{ 
-          width: '50px', height: '28px', borderRadius: '999px', border: 'none', cursor: 'pointer', position: 'relative',
+          width: '50px', height: '28px', borderRadius: '999px', border: 'none', cursor: 'pointer', position: 'relative', flexShrink: 0,
           backgroundColor: isActive ? '#B30401' : '#CBD5E1', transition: 'background-color 0.2s'
         }}
       >
@@ -1405,7 +1564,7 @@ const PaymentRow = ({ name, field, settings, onChange }) => {
           width: '20px', height: '20px', borderRadius: '50%', backgroundColor: '#FFF',
           transition: 'left 0.2s ease', display: 'flex', alignItems: 'center', justifyContent: 'center'
         }}>
-          {isActive && <Check size={12} color="#000" />}
+          {isActive && <Check size={12} color="#B30401" />}
         </div>
       </button>
     </div>
@@ -1420,7 +1579,7 @@ const ThemeCard = ({ title, prefix, settings, onChange }) => {
   return <div className="ds-card"><div className="ds-card-header"><h2 className="ds-card-title"><Palette size={22} /> {title}</h2></div><div className="ds-card-body settings-color-list">{fields.map(([field, label]) => { const key = `${prefix}_${field}`; return <label className="settings-color-field" key={key}><span>{label}</span><input type="color" value={settings[key]} onChange={e => onChange(key, e.target.value.toUpperCase())} /><input className="ds-input" value={settings[key]} pattern="#[0-9A-Fa-f]{6}" onChange={e => onChange(key, e.target.value)} /></label>; })}</div></div>;
 };
 
-const SurfaceBrandCard = ({ title, prefix, settings, onChange, fields }) => {
+const SurfaceBrandCard = ({ title, prefix, settings, onChange, onLogoUpload, fields }) => {
   const logoKey = `${prefix}_logo`;
-  return <section className="settings-surface-card"><div className="settings-surface-heading">{settings[logoKey] ? <img src={settings[logoKey]} alt="" /> : <Building2 size={26} />}<div><strong>{title}</strong><small>Configuración independiente con respaldo del logo general.</small></div></div><label className="announcement-upload"><Upload size={17} /><span>Subir logo</span><input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { const file = event.target.files?.[0]; if (!file || file.size > 2 * 1024 * 1024) return; const reader = new FileReader(); reader.onload = () => onChange(logoKey, reader.result); reader.readAsDataURL(file); }} /></label>{settings[logoKey] && <button type="button" className="ds-btn ds-btn-ghost ds-btn-sm" onClick={() => onChange(logoKey, '')}>Usar logo general</button>}<div className="ds-form">{fields.map(([key, label]) => <label className="ds-form-group" key={key}><span className="ds-form-label">{label}</span>{key.endsWith('subtitle') ? <textarea className="ds-textarea" value={settings[key] || ''} onChange={event => onChange(key, event.target.value)} /> : <input className="ds-input" value={settings[key] || ''} onChange={event => onChange(key, event.target.value)} />}</label>)}</div></section>;
+  return <section className="settings-surface-card"><div className="settings-surface-heading">{settings[logoKey] ? <img src={settings[logoKey]} alt="" /> : <Building2 size={26} />}<div><strong>{title}</strong><small>Configuración independiente con respaldo del logo general.</small></div></div><label className="announcement-upload"><Upload size={17} /><span>Subir logo (WebP liviano)</span><input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { const file = event.target.files?.[0]; if (file && onLogoUpload) onLogoUpload(logoKey, file); }} /></label>{settings[logoKey] && <button type="button" className="ds-btn ds-btn-ghost ds-btn-sm" onClick={() => onChange(logoKey, '')}>Usar logo general</button>}<div className="ds-form">{fields.map(([key, label]) => <label className="ds-form-group" key={key}><span className="ds-form-label">{label}</span>{key.endsWith('subtitle') ? <textarea className="ds-textarea" value={settings[key] || ''} onChange={event => onChange(key, event.target.value)} /> : <input className="ds-input" value={settings[key] || ''} onChange={event => onChange(key, event.target.value)} />}</label>)}</div></section>;
 };

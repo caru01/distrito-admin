@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { API_URL } from '../config/api';
 import { authFetch, readApiJson } from '../utils/http';
 import { optimizeImageFile } from '../utils/imageOptimizer';
+import { formatCurrency } from '../utils/formatters';
+import CopMoneyInput from '../components/CopMoneyInput';
 import {
   Smartphone, Save, RefreshCw, AlertCircle, CheckCircle, Upload, Eye,
   Sliders, Palette, ShoppingBag, Download, QrCode, ExternalLink, Sparkles,
@@ -842,7 +844,7 @@ export default function AdminApp() {
           <div>
             <div style={{ fontSize: '13px', color: 'var(--ds-text-secondary)', fontWeight: 600 }}>Ventas Totales APP</div>
             <div style={{ fontSize: '24px', fontWeight: 800, color: '#10B981' }}>
-              ${Number(metrics.total_revenue || 0).toLocaleString()}
+              {formatCurrency(metrics.total_revenue)}
             </div>
           </div>
         </div>
@@ -1258,23 +1260,20 @@ export default function AdminApp() {
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '24px' }}>
                 <div className="ds-form-group">
                   <label className="ds-form-label">Costo de Domicilio en la App ($ COP)</label>
-                  <input
-                    type="number"
-                    className="ds-input"
+                  <CopMoneyInput
                     value={settings.app_delivery_cost !== '' && settings.app_delivery_cost != null ? settings.app_delivery_cost : ''}
-                    onChange={e => handleChange('app_delivery_cost', e.target.value)}
-                    placeholder={`Heredado de tienda: $${Number(settings.delivery_cost || 6000).toLocaleString()}`}
+                    onValueChange={(raw) => handleChange('app_delivery_cost', raw)}
+                    placeholder={`Heredado de tienda: ${formatCurrency(settings.delivery_cost || 6000)}`}
                   />
-                  <span className="ds-form-help">Si lo dejas vacío, usará el costo de domicilio general (${Number(settings.delivery_cost || 6000).toLocaleString()}).</span>
+                  <span className="ds-form-help">Si lo dejas vacío, usará el costo de domicilio general ({formatCurrency(settings.delivery_cost || 6000)}).</span>
                 </div>
 
                 <div className="ds-form-group">
                   <label className="ds-form-label">Pedido Mínimo en la App ($ COP)</label>
-                  <input
-                    type="number"
-                    className="ds-input"
-                    value={settings.app_min_order || 0}
-                    onChange={e => handleChange('app_min_order', e.target.value)}
+                  <CopMoneyInput
+                    value={settings.app_min_order ?? 0}
+                    allowEmpty={false}
+                    onValueChange={(_, num) => handleChange('app_min_order', num)}
                     placeholder="0"
                   />
                   <span className="ds-form-help">Monto mínimo en carrito para poder procesar la orden desde la app.</span>
@@ -2468,16 +2467,24 @@ export default function AdminApp() {
                         {couponForm.discount_type !== 'free_delivery' ? (
                           <div className="ds-form-group">
                             <label className="ds-label">
-                              {couponForm.discount_type === 'percentage' ? 'Porcentaje (ej: 10 para 10%)' : 'Monto Fijo COP (ej: 4000)'}
+                              {couponForm.discount_type === 'percentage' ? 'Porcentaje (ej: 10 para 10%)' : 'Monto Fijo COP (ej: 4.000)'}
                             </label>
-                            <input
-                              type="number"
-                              className="ds-input"
-                              min="0"
-                              max={couponForm.discount_type === 'percentage' ? '100' : '500000'}
-                              value={couponForm.discount_value}
-                              onChange={(e) => setCouponForm(prev => ({ ...prev, discount_value: Number(e.target.value) }))}
-                            />
+                            {couponForm.discount_type === 'percentage' ? (
+                              <input
+                                type="number"
+                                className="ds-input"
+                                min="0"
+                                max="100"
+                                value={couponForm.discount_value}
+                                onChange={(e) => setCouponForm(prev => ({ ...prev, discount_value: Number(e.target.value) }))}
+                              />
+                            ) : (
+                              <CopMoneyInput
+                                value={couponForm.discount_value ?? 0}
+                                allowEmpty={false}
+                                onValueChange={(_, num) => setCouponForm(prev => ({ ...prev, discount_value: num }))}
+                              />
+                            )}
                           </div>
                         ) : (
                           <div className="ds-form-group">
@@ -2496,13 +2503,10 @@ export default function AdminApp() {
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '14px' }}>
                         <div className="ds-form-group">
                           <label className="ds-label">Pedido Mínimo ($ COP, 0 = Sin mínimo)</label>
-                          <input
-                            type="number"
-                            className="ds-input"
-                            min="0"
-                            step="1000"
-                            value={couponForm.min_order_total}
-                            onChange={(e) => setCouponForm(prev => ({ ...prev, min_order_total: Number(e.target.value) }))}
+                          <CopMoneyInput
+                            value={couponForm.min_order_total ?? 0}
+                            allowEmpty={false}
+                            onValueChange={(_, num) => setCouponForm(prev => ({ ...prev, min_order_total: num }))}
                           />
                         </div>
 

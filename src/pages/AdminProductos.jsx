@@ -7,8 +7,10 @@ import {
 } from 'lucide-react';
 import { API_URL } from '../config/api';
 import { formatCurrency, formatNumber } from '../utils/formatters';
+import { smartTitleCase, smartSentenceCase } from '../utils/textFormat';
 import { optimizeImageFile } from '../utils/imageOptimizer';
 import { authFetch } from '../utils/http';
+import CopMoneyInput from '../components/CopMoneyInput';
 
 const PAGE_SIZE = 10;
 const QUICK_DISCOUNT_PERCENTS = [5, 10, 15, 20, 25, 30, 50];
@@ -328,7 +330,8 @@ export default function AdminProductos() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...currentProduct,
-          title: currentProduct.title.trim(), description: currentProduct.description.trim(),
+          title: smartTitleCase(currentProduct.title),
+          description: smartSentenceCase(currentProduct.description),
           price: finalPriceToSend,
           has_discount: Boolean(currentProduct.has_discount && discountPreview.isValid),
           original_price: currentProduct.has_discount && discountPreview.isValid ? discountPreview.basePrice : null,
@@ -558,7 +561,7 @@ export default function AdminProductos() {
       {isModalOpen && <div className="ds-modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setIsModalOpen(false); }}><div className="ds-modal ds-modal-xl product-modal" role="dialog" aria-modal="true" aria-labelledby="product-modal-title"><form onSubmit={handleSave}>
         <div className="ds-modal-header"><div><span className="ds-page-kicker">{currentProduct.id ? 'Edición' : 'Nuevo registro'}</span><h2 id="product-modal-title" className="ds-modal-title">{currentProduct.id ? currentProduct.title : 'Crear producto'}</h2></div><button type="button" className="ds-modal-close" disabled={saving} onClick={() => setIsModalOpen(false)} aria-label="Cerrar"><X size={22} /></button></div>
         <div className="ds-modal-body"><div className="product-form-layout">
-          <section className="ds-form"><div className="product-form-section"><strong>Información de venta</strong><span>Datos visibles en la tienda.</span></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-name">Nombre</label><input id="product-name" className="ds-input" required maxLength={255} value={currentProduct.title} onChange={(event) => updateProduct('title', event.target.value)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-description">Descripción</label><textarea id="product-description" className="ds-textarea" maxLength={1000} value={currentProduct.description} onChange={(event) => updateProduct('description', event.target.value)} /></div><div className="ds-form-grid"><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-price">{currentProduct.has_discount ? 'Precio normal (antes del dcto.)' : 'Precio'}</label><input id="product-price" type="number" min="0" step="1" className="ds-input" required value={currentProduct.has_discount ? currentProduct.original_price : currentProduct.price} onChange={(event) => updateProduct(currentProduct.has_discount ? 'original_price' : 'price', event.target.value)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-category">Categoría</label><select id="product-category" className="ds-select" required value={currentProduct.category} onChange={(event) => updateProduct('category', event.target.value)}><option value="">Selecciona…</option>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select></div></div>
+          <section className="ds-form"><div className="product-form-section"><strong>Información de venta</strong><span>Datos visibles en la tienda.</span></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-name">Nombre</label><input id="product-name" className="ds-input" required maxLength={255} value={currentProduct.title} onChange={(event) => updateProduct('title', event.target.value)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-description">Descripción</label><textarea id="product-description" className="ds-textarea" maxLength={1000} value={currentProduct.description} onChange={(event) => updateProduct('description', event.target.value)} /></div><div className="ds-form-grid"><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-price">{currentProduct.has_discount ? 'Precio normal (antes del dcto.)' : 'Precio'}</label><CopMoneyInput id="product-price" required placeholder="Ej: 25.000" value={currentProduct.has_discount ? currentProduct.original_price : currentProduct.price} onValueChange={(raw) => updateProduct(currentProduct.has_discount ? 'original_price' : 'price', raw)} /></div><div className="ds-form-group"><label className="ds-form-label" htmlFor="product-category">Categoría</label><select id="product-category" className="ds-select" required value={currentProduct.category} onChange={(event) => updateProduct('category', event.target.value)}><option value="">Selecciona…</option>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}</select></div></div>
             {(() => {
               const dp = computeProductDiscountPreview(currentProduct);
               return (
@@ -615,17 +618,26 @@ export default function AdminProductos() {
                                 ? 'Precio final en oferta ($)'
                                 : 'Porcentaje de dcto. (%)'}
                           </label>
-                          <input
-                            id="product-discount-value"
-                            type="number"
-                            min="1"
-                            max={currentProduct.discount_type === 'percentage' ? '99' : undefined}
-                            step="1"
-                            className="ds-input"
-                            placeholder={currentProduct.discount_type === 'percentage' ? 'Ej: 15' : 'Ej: 3000'}
-                            value={currentProduct.discount_value}
-                            onChange={(e) => updateProduct('discount_value', e.target.value)}
-                          />
+                          {(currentProduct.discount_type || 'percentage') === 'percentage' ? (
+                            <input
+                              id="product-discount-value"
+                              type="number"
+                              min="1"
+                              max="99"
+                              step="1"
+                              className="ds-input"
+                              placeholder="Ej: 15"
+                              value={currentProduct.discount_value}
+                              onChange={(e) => updateProduct('discount_value', e.target.value)}
+                            />
+                          ) : (
+                            <CopMoneyInput
+                              id="product-discount-value"
+                              placeholder="Ej: 3.000"
+                              value={currentProduct.discount_value}
+                              onValueChange={(raw) => updateProduct('discount_value', raw)}
+                            />
+                          )}
                         </div>
                       </div>
 

@@ -9,6 +9,7 @@ import {
 import { API_URL } from '../config/api';
 import { AuthContext } from '../context/AuthContext';
 import { formatCurrency, formatNumber, formatDateOnly, formatDateTime } from '../utils/formatters';
+import CopMoneyInput from '../components/CopMoneyInput';
 
 const BOGOTA_TZ = 'America/Bogota';
 
@@ -2412,31 +2413,25 @@ export default function AdminNomina() {
             <form onSubmit={handleSaveConfig} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 'var(--ds-space-md)' }}>
               <div>
                 <label className="ds-label">Salario Mínimo Legal Mensual (SMMLV):</label>
-                <input 
-                  type="number" 
-                  className="ds-input"
+                <CopMoneyInput
                   value={configForm.smmlv_amount}
-                  onChange={(e) => setConfigForm({ ...configForm, smmlv_amount: e.target.value })}
+                  onValueChange={(raw) => setConfigForm({ ...configForm, smmlv_amount: raw })}
                 />
               </div>
 
               <div>
                 <label className="ds-label">Auxilio de Transporte Mensual:</label>
-                <input 
-                  type="number" 
-                  className="ds-input"
+                <CopMoneyInput
                   value={configForm.transport_allowance_monthly}
-                  onChange={(e) => setConfigForm({ ...configForm, transport_allowance_monthly: e.target.value })}
+                  onValueChange={(raw) => setConfigForm({ ...configForm, transport_allowance_monthly: raw })}
                 />
               </div>
 
               <div>
                 <label className="ds-label">Auxilio de Transporte Diario:</label>
-                <input 
-                  type="number" 
-                  className="ds-input"
+                <CopMoneyInput
                   value={configForm.transport_allowance_daily}
-                  onChange={(e) => setConfigForm({ ...configForm, transport_allowance_daily: e.target.value })}
+                  onValueChange={(raw) => setConfigForm({ ...configForm, transport_allowance_daily: raw })}
                 />
               </div>
 
@@ -3185,23 +3180,19 @@ export default function AdminNomina() {
 
                 <div>
                   <label className="ds-label">Salario Base Mensual:</label>
-                  <input 
-                    type="number" 
-                    className="ds-input"
-                    placeholder="Ej. 1750905"
+                  <CopMoneyInput
+                    placeholder="Ej. 1.750.905"
                     value={employeeForm.salary_base}
-                    onChange={(e) => setEmployeeForm({ ...employeeForm, salary_base: e.target.value })}
+                    onValueChange={(raw) => setEmployeeForm({ ...employeeForm, salary_base: raw })}
                   />
                 </div>
 
                 <div>
                   <label className="ds-label">Tarifa Diaria / Turno:</label>
-                  <input 
-                    type="number" 
-                    className="ds-input"
-                    placeholder="Ej. 60000"
+                  <CopMoneyInput
+                    placeholder="Ej. 60.000"
                     value={employeeForm.daily_rate}
-                    onChange={(e) => setEmployeeForm({ ...employeeForm, daily_rate: e.target.value })}
+                    onValueChange={(raw) => setEmployeeForm({ ...employeeForm, daily_rate: raw })}
                   />
                 </div>
 
@@ -3438,13 +3429,10 @@ export default function AdminNomina() {
 
                 <div>
                   <label className="ds-label">Monto a Pagar (COP) *:</label>
-                  <input 
-                    type="number" 
-                    className="ds-input" 
+                  <CopMoneyInput
                     required
-                    max={paymentItemTarget.pending_balance || paymentItemTarget.net_payable}
                     value={paymentForm.amount_paid}
-                    onChange={(e) => setPaymentForm({ ...paymentForm, amount_paid: e.target.value })}
+                    onValueChange={(raw) => setPaymentForm({ ...paymentForm, amount_paid: raw })}
                   />
                   <small style={{ color: 'var(--ds-text-muted)' }}>Admite desembolsos parciales o el saldo completo.</small>
                 </div>
@@ -3690,13 +3678,11 @@ export default function AdminNomina() {
 
                 <div>
                   <label className="ds-label">Monto Total (COP) *:</label>
-                  <input 
-                    type="number" 
-                    className="ds-input" 
+                  <CopMoneyInput
                     required
-                    placeholder="Ej. 200000"
+                    placeholder="Ej. 200.000"
                     value={deductionForm.amount}
-                    onChange={(e) => setDeductionForm({ ...deductionForm, amount: e.target.value })}
+                    onValueChange={(raw) => setDeductionForm({ ...deductionForm, amount: raw })}
                   />
                 </div>
 
@@ -3713,12 +3699,10 @@ export default function AdminNomina() {
 
                 <div>
                   <label className="ds-label">Valor de Cuota Quincenal (COP):</label>
-                  <input 
-                    type="number" 
-                    className="ds-input" 
-                    placeholder="Ej. 50000 (calculado automático si se omite)"
+                  <CopMoneyInput
+                    placeholder="Ej. 50.000 (calculado automático si se omite)"
                     value={deductionForm.installment_amount}
-                    onChange={(e) => setDeductionForm({ ...deductionForm, installment_amount: e.target.value })}
+                    onValueChange={(raw) => setDeductionForm({ ...deductionForm, installment_amount: raw })}
                   />
                 </div>
               </div>
@@ -3834,11 +3818,9 @@ export default function AdminNomina() {
 
                 <div>
                   <label className="ds-label">Monto (COP):</label>
-                  <input 
-                    type="number" 
-                    className="ds-input" 
+                  <CopMoneyInput
                     value={benefitRecordForm.amount}
-                    onChange={(e) => setBenefitRecordForm({ ...benefitRecordForm, amount: e.target.value })}
+                    onValueChange={(raw) => setBenefitRecordForm({ ...benefitRecordForm, amount: raw })}
                   />
                 </div>
 
